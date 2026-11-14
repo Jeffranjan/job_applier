@@ -237,6 +237,7 @@ class _ProviderRateState:
 
 _BEDROCK_STATE = _ProviderRateState("Bedrock", pacing_sec=2.5)
 _GEMINI_STATE = _ProviderRateState("Gemini", pacing_sec=4.2)
+_GROK_STATE = _ProviderRateState("Grok", pacing_sec=1.5)
 
 
 def _is_daily_quota_error(err_msg: str) -> bool:
@@ -414,6 +415,44 @@ def _call_gemini(prompt: str, max_tokens: int = 600, temperature: float = 0.7, r
     )
 
 
+def _extract_grok_text(data: dict) -> str:
+    choices = data.get("choices", [])
+    if not choices:
+        return ""
+    return choices[0].get("message", {}).get("content", "").strip()
+
+
+def _call_grok(prompt: str, max_tokens: int = 600, temperature: float = 0.7, retries: int = 3) -> str | None:
+    """Call xAI Grok API (chat/completions) using Bearer Token authentication (GROK_API_KEY)."""
+    api_key = Config.GROK_API_KEY
+    if not api_key:
+        if not _GROK_STATE.circuit_open:
+            print("[Grok] GROK_API_KEY is not configured")
+            _GROK_STATE.circuit_open = True
+        return None
+
+    url = f"{Config.GROK_BASE_URL}/chat/completions"
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+    }
+    payload = {
+        "messages": [{"role": "user", "content": prompt}],
+        "model": Config.GROK_MODEL,
+        "temperature": temperature,
+        "max_tokens": max_tokens,
+    }
+    return _post_with_rate_limit(
+        _GROK_STATE,
+        url=url,
+        headers=headers,
+        payload=payload,
+        model_label=Config.GROK_MODEL,
+        extract_fn=_extract_grok_text,
+        retries=retries,
+    )
+
+
 def _call_ollama(prompt: str, max_tokens: int = 600, temperature: float = 0.7, retries: int = 2) -> str | None:
     """Call local/remote Ollama API with retry logic."""
     for attempt in range(1, retries + 1):
@@ -452,6 +491,8 @@ def _provider_model_name(provider: str) -> str:
         return Config.BEDROCK_MODEL_ID
     if provider == "gemini":
         return Config.GEMINI_MODEL
+    if provider == "grok":
+        return Config.GROK_MODEL
     return Config.OLLAMA_MODEL
 
 
@@ -460,6 +501,8 @@ def _call_provider(provider: str, prompt: str, max_tokens: int, temperature: flo
         return _call_bedrock(prompt, max_tokens=max_tokens, temperature=temperature)
     if provider == "gemini":
         return _call_gemini(prompt, max_tokens=max_tokens, temperature=temperature)
+    if provider == "grok":
+        return _call_grok(prompt, max_tokens=max_tokens, temperature=temperature)
     if provider == "ollama":
         return _call_ollama(prompt, max_tokens=max_tokens, temperature=temperature)
     return None
@@ -467,23 +510,32 @@ def _call_provider(provider: str, prompt: str, max_tokens: int, temperature: flo
 
 def _generate_text(prompt: str, max_tokens: int, temperature: float) -> tuple[str | None, str]:
     """
-    Dispatch text generation to primary provider, automatically falling back to
-    AI_FALLBACK_PROVIDER (e.g., Gemini) if the primary fails or hits quota.
+    Dispatch text generation with automatic multi-tier fallback:
+    Primary -> Primary Fallback (e.g. Gemini) -> Grok (if configured) -> Ollama -> Templates
     Returns: (generated_text_or_None, provider_name_used)
     """
     primary = Config.AI_PROVIDER
     fallback = Config.AI_FALLBACK_PROVIDER
 
-    result = _call_provider(primary, prompt, max_tokens, temperature)
-    if result:
-        return result, primary
-
+    # Build ordered providers list without duplicates
+    providers: list[str] = [primary]
     if fallback and fallback not in ("none", primary):
-        print(f"[AI] ↪ {primary.upper()} unavailable — trying fallback provider ({fallback.upper()}: {_provider_model_name(fallback)})")
-        fb_result = _call_provider(fallback, prompt, max_tokens, temperature)
-        if fb_result:
-            return fb_result, fallback
-        return None, fallback
+        providers.append(fallback)
+
+    # If Grok is configured with an API key and not already in chain, add right behind Gemini
+    if Config.GROK_API_KEY and "grok" not in providers:
+        providers.append("grok")
+
+    # If Ollama is available and not in chain, add as last local option
+    if "ollama" not in providers and getattr(Config, "OLLAMA_BASE_URL", ""):
+        providers.append("ollama")
+
+    for idx, provider in enumerate(providers):
+        if idx > 0:
+            print(f"[AI] ↪ Trying fallback provider ({provider.upper()}: {_provider_model_name(provider)})")
+        result = _call_provider(provider, prompt, max_tokens, temperature)
+        if result:
+            return result, provider
 
     return None, primary
 
@@ -874,19 +926,73 @@ def check_ollama_status() -> dict:
         }
 
 
+def check_grok_status() -> dict:
+    """Check if xAI Grok API is configured and reachable."""
+    api_key = Config.GROK_API_KEY
+    model_id = Config.GROK_MODEL
+    if not api_key:
+        return {
+            "provider": "grok",
+            "running": False,
+            "configured_model": model_id,
+            "model_available": False,
+            "available_models": [],
+            "note": "GROK_API_KEY is not set in .env",
+        }
+    try:
+        url = f"{Config.GROK_BASE_URL}/models"
+        headers = {
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        }
+        resp = _SESSION.get(url, headers=headers, timeout=8)
+        if resp.status_code == 200:
+            data = resp.json()
+            models = [m.get("id", "") for m in data.get("data", []) if m.get("id")]
+            return {
+                "provider": "grok",
+                "running": True,
+                "configured_model": model_id,
+                "model_available": any(model_id in m for m in models) if models else True,
+                "available_models": models[:6],
+                "note": f"Connected to xAI Grok API ({len(models)} models available)",
+            }
+        return {
+            "provider": "grok",
+            "running": False,
+            "configured_model": model_id,
+            "model_available": False,
+            "available_models": [],
+            "note": f"Grok API returned HTTP {resp.status_code}",
+        }
+    except Exception as e:
+        return {
+            "provider": "grok",
+            "running": False,
+            "configured_model": model_id,
+            "model_available": False,
+            "available_models": [],
+            "note": f"Cannot reach Grok API: {e}",
+        }
+
+
 def _check_provider_status(provider: str) -> dict:
     if provider == "gemini":
         return check_gemini_status()
+    if provider == "grok":
+        return check_grok_status()
     if provider == "ollama":
         return check_ollama_status()
     return check_bedrock_status()
 
 
 def check_llm_status() -> dict:
-    """Check connectivity/readiness for primary AI provider and optional fallback."""
+    """Check connectivity/readiness for primary AI provider, fallback, and Grok."""
     status = _check_provider_status(Config.AI_PROVIDER)
     fallback = Config.AI_FALLBACK_PROVIDER
     if fallback and fallback not in ("none", Config.AI_PROVIDER):
         status["fallback"] = _check_provider_status(fallback)
+    if Config.GROK_API_KEY and Config.AI_PROVIDER != "grok" and fallback != "grok":
+        status["grok_safety_net"] = check_grok_status()
     return status
 

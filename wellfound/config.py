@@ -86,7 +86,14 @@ class WellfoundConfig:
     YOUR_GITHUB    = os.getenv("YOUR_GITHUB", "")
     RESUME_PATH    = os.getenv("RESUME_PATH", "assets/Abhishek_Kumar.pdf")
 
-    # ── Ollama ───────────────────────────────────────────────────
+    # ── AI Providers (Bedrock / Gemini / Grok / Ollama) ──────────
+    AI_PROVIDER     = os.getenv("AI_PROVIDER", "bedrock").strip().lower()
+    AI_FALLBACK_PROVIDER = os.getenv("AI_FALLBACK_PROVIDER", "gemini").strip().lower()
+    GEMINI_API_KEY  = os.getenv("GEMINI_API_KEY", "")
+    GEMINI_MODEL    = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+    GROK_API_KEY    = os.getenv("GROK_API_KEY", "") or os.getenv("XAI_API_KEY", "")
+    GROK_MODEL      = os.getenv("GROK_MODEL", "grok-2-latest")
+    GROK_BASE_URL   = os.getenv("GROK_BASE_URL", "https://api.x.ai/v1").rstrip("/")
     OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
     OLLAMA_MODEL    = os.getenv("OLLAMA_MODEL", "gemma3:12b")
 

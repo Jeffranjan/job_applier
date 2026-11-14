@@ -11,6 +11,7 @@ from ai.llm_handler import (  # noqa: F401
     TECH_ACRONYMS,
     check_bedrock_status,
     check_gemini_status,
+    check_grok_status,
     check_llm_status,
     check_ollama_status,
     check_spam_score,

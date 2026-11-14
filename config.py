@@ -86,6 +86,15 @@ class Config:
     ).strip()
     GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
 
+    # xAI Grok API (used as fallback or primary when AI_PROVIDER=grok or in AI fallback chain)
+    GROK_API_KEY: str = (
+        os.getenv("GROK_API_KEY")
+        or os.getenv("XAI_API_KEY")
+        or ""
+    ).strip()
+    GROK_MODEL: str = os.getenv("GROK_MODEL", "grok-2-latest").strip()
+    GROK_BASE_URL: str = os.getenv("GROK_BASE_URL", "https://api.x.ai/v1").rstrip("/")
+
     # Optional fallback / local provider (used when AI_PROVIDER=ollama)
     OLLAMA_BASE_URL: str = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
     OLLAMA_MODEL: str = os.getenv("OLLAMA_MODEL", "gemma")
@@ -122,12 +131,12 @@ class Config:
     def validate(cls):
         """Validate required configs are set"""
         errors = []
-        if cls.AI_PROVIDER not in ("bedrock", "gemini", "ollama"):
-            errors.append(f"Unsupported AI_PROVIDER '{cls.AI_PROVIDER}' (expected 'bedrock', 'gemini', or 'ollama')")
-        if cls.AI_FALLBACK_PROVIDER not in ("", "none", "bedrock", "gemini", "ollama"):
+        if cls.AI_PROVIDER not in ("bedrock", "gemini", "grok", "ollama"):
+            errors.append(f"Unsupported AI_PROVIDER '{cls.AI_PROVIDER}' (expected 'bedrock', 'gemini', 'grok', or 'ollama')")
+        if cls.AI_FALLBACK_PROVIDER not in ("", "none", "bedrock", "gemini", "grok", "ollama"):
             errors.append(
                 f"Unsupported AI_FALLBACK_PROVIDER '{cls.AI_FALLBACK_PROVIDER}' "
-                "(expected 'bedrock', 'gemini', 'ollama', or 'none')"
+                "(expected 'bedrock', 'gemini', 'grok', 'ollama', or 'none')"
             )
         if not cls.SMTP_EMAIL:
             errors.append("SMTP_EMAIL is required in .env")
@@ -161,6 +170,10 @@ class Config:
             g_state = "✅ Configured" if cls.GEMINI_API_KEY else "⚠️ Not set"
             print(f"  Gemini Model     : {cls.GEMINI_MODEL}")
             print(f"  Gemini API Key   : {g_state}")
+        elif cls.AI_PROVIDER == "grok":
+            x_state = "✅ Configured" if cls.GROK_API_KEY else "⚠️ Not set"
+            print(f"  Grok Model       : {cls.GROK_MODEL}")
+            print(f"  Grok API Key     : {x_state}")
         else:
             print(f"  Ollama Model     : {cls.OLLAMA_MODEL}")
 
@@ -170,6 +183,12 @@ class Config:
             g_state = "✅ Configured" if cls.GEMINI_API_KEY else "⚠️ Not set"
             print(f"  Gemini Model     : {cls.GEMINI_MODEL}")
             print(f"  Gemini API Key   : {g_state}")
+        elif cls.AI_FALLBACK_PROVIDER == "grok" and cls.AI_PROVIDER != "grok":
+            x_state = "✅ Configured" if cls.GROK_API_KEY else "⚠️ Not set"
+            print(f"  Grok Model       : {cls.GROK_MODEL}")
+            print(f"  Grok API Key     : {x_state}")
+        if cls.GROK_API_KEY and cls.AI_PROVIDER != "grok" and cls.AI_FALLBACK_PROVIDER != "grok":
+            print(f"  Safety Fallback  : Grok ({cls.GROK_MODEL}) active behind Gemini")
         print(f"  SMTP Email       : {cls.SMTP_EMAIL}")
         print(f"  MongoDB URI      : {cls.MONGO_URI}")
         print(f"  Your Role        : {cls.YOUR_ROLE}")

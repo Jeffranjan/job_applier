@@ -270,10 +270,16 @@ def run_pipeline():
     model_map = {
         "bedrock": Config.BEDROCK_MODEL_ID,
         "gemini": Config.GEMINI_MODEL,
+        "grok": Config.GROK_MODEL,
         "ollama": Config.OLLAMA_MODEL,
     }
     active_model = model_map.get(Config.AI_PROVIDER, Config.BEDROCK_MODEL_ID)
-    fb_label = f" | FALLBACK: {Config.AI_FALLBACK_PROVIDER.upper()}" if Config.AI_FALLBACK_PROVIDER not in ("", "none", Config.AI_PROVIDER) else ""
+    fb_parts = []
+    if Config.AI_FALLBACK_PROVIDER not in ("", "none", Config.AI_PROVIDER):
+        fb_parts.append(Config.AI_FALLBACK_PROVIDER.upper())
+    if Config.GROK_API_KEY and "GROK" not in fb_parts and Config.AI_PROVIDER != "grok":
+        fb_parts.append("GROK")
+    fb_label = f" | FALLBACK: {' -> '.join(fb_parts)}" if fb_parts else ""
     print_step(6, f"GENERATE EMAILS WITH {Config.AI_PROVIDER.upper()} ({active_model}){fb_label}")
 
     email_queue = []
