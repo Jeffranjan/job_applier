@@ -676,26 +676,39 @@ def generate_email_content(post_text: str, company: str = "") -> tuple[str, str]
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# FALLBACK TEMPLATES (spam-clean, DevOps / Cloud / SRE style)
+# FALLBACK TEMPLATES (spam-clean, Software Engineer + Cloud/DevOps style)
 # Note: Do NOT add sign-off/name at the bottom — SMTPHandler.attach_signature()
 # automatically strips closings and appends the verified .env signature.
 # ─────────────────────────────────────────────────────────────────────────────
 _FALLBACK_BODIES = [
     """Hi there,
 
-I came across your post regarding the {role} opening and would like to express my interest. With {experience} of hands-on experience across {top_skills}, I have built and operated CI/CD pipelines, containerized workloads on Kubernetes and Docker, and automated cloud infrastructure with Terraform and Linux in production.
+I came across your post regarding the {role} opportunity and would like to express my strong interest.
 
-I would welcome the opportunity to discuss how my background in cloud automation, observability, and production reliability can support your engineering team. Please find my updated resume attached for your review.""",
+As a Software Engineer with {experience} of hands-on experience and a deep focus on software development, cloud platforms (AWS/GCP), and DevOps, I build scalable backend services while automating CI/CD delivery and containerized infrastructure (Docker, Kubernetes, Terraform). My core strengths span {top_skills}, allowing me to write clean, resilient code and deploy it reliably to production.
+
+I would welcome the opportunity to discuss how my combined software development and cloud/DevOps background can add immediate value to your team. Please find my updated resume attached for your review.""",
     """Hello,
 
-Your post caught my attention — the infrastructure, cloud, and automation challenges you described align closely with my work over the past {experience} as a {role}.
+Your post caught my attention — the blend of engineering challenges and modern delivery aligns closely with my work over the past {experience}.
 
-My hands-on experience spans {top_skills}, with a strong focus on Kubernetes orchestration, infrastructure as code, CI/CD delivery, Prometheus/Grafana monitoring, and keeping production systems resilient and highly available. My resume is attached, and I would be glad to connect for a quick conversation.""",
+I am a Software Engineer with practical expertise across {top_skills}, focused on bridging modern backend development (Python, Go, APIs) with cloud automation, Kubernetes orchestration, and proactive observability (Prometheus, Grafana). I take strong ownership of both application logic and the cloud infrastructure powering it.
+
+My single-page resume is attached, and I would be glad to connect for a quick conversation.""",
     """Hi,
 
-I saw your hiring post and wanted to reach out directly. I am a {role} with {experience} of practical experience in {top_skills}, focused on scalable cloud infrastructure, deployment automation, incident troubleshooting, and SRE best practices.
+I saw your hiring post and wanted to reach out directly regarding the {role} position.
 
-I believe my DevOps and cloud engineering background aligns well with your team's needs. Please find my updated resume attached for your review.""",
+I am a Software Engineer with {experience} of hands-on experience across {top_skills}, with a strong commitment to scalable software engineering, cloud architecture, and DevOps practices. Whether architecting backend services, streamlining automated deployment pipelines, or troubleshooting production systems, I focus on delivering speed and stability.
+
+I believe my engineering foundation and cloud/DevOps skill set align well with your team's goals. Please find my updated resume attached for your review.""",
+    """Hi there,
+
+I came across your opening for the {role} role and would love to be considered.
+
+Over the past {experience}, I have combined software engineering with cloud and DevOps automation across {top_skills}. My work centers on building maintainable services, containerizing workloads, managing cloud infrastructure as code, and keeping production systems highly available and secure.
+
+Please find my updated resume attached for review. I look forward to connecting and discussing how I can contribute to your engineering milestones.""",
 ]
 
 _FALLBACK_SUBJECTS = [
@@ -704,6 +717,8 @@ _FALLBACK_SUBJECTS = [
     "{name} — {role} ({skill1}, {skill2} | {experience})",
     "{role} Role — {name} (Resume Attached)",
     "Application: {role} — {name} ({skill1}, {skill2}, {skill3})",
+    "{name} — Software Engineer (Cloud & DevOps Focus)",
+    "Application: {role} — {name} (Software Engineering & Cloud Background)",
 ]
 
 

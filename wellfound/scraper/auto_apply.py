@@ -110,12 +110,12 @@ def _generate_intro_note(job: dict, your_name: str, your_role: str,
     except Exception:
         pass
 
-    # 3. High-converting fallback
+    # 3. High-converting fallback (Software Engineer with strong Cloud & DevOps focus)
     return (
-        f"I'm a {your_role} with {your_exp} of hands-on experience across "
-        f"{your_skills[:90]}. My background in building scalable cloud infrastructure, "
-        f"CI/CD automation, backend engineering, and modern AI/ML tooling aligns directly with what your team is building. "
-        f"I would love to connect and discuss how I can contribute."
+        f"I'm a Software Engineer with {your_exp} of hands-on experience and a strong passion for "
+        f"backend development, cloud infrastructure (AWS/GCP), and DevOps automation (Kubernetes, Docker, CI/CD). "
+        f"I specialize in building resilient services, automating deployment pipelines, and bridging software engineering with modern cloud reliability. "
+        f"I look forward to discussing how I can contribute to your engineering goals."
     )
 
 
@@ -143,7 +143,7 @@ def _handle_screening_questions(modal, candidate: dict) -> list[str]:
         const textareas = m.querySelectorAll('textarea');
         for (const ta of textareas) {
             if (!ta.value.trim() && !ta.disabled) {
-                setVal(ta, c.intro_note || `I am a ${c.role} with hands-on experience in cloud infrastructure, backend development, CI/CD automation, and modern systems. Excited to contribute to this team.`);
+                setVal(ta, c.intro_note || `I am a Software Engineer with strong hands-on expertise in backend development, cloud platforms (AWS/GCP), and DevOps/automation (Docker, Kubernetes, CI/CD). Excited to bring strong engineering and cloud practices to your team.`);
                 logs.push(`Filled textarea [${ta.name || 'note'}]`);
             }
         }
