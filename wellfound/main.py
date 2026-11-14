@@ -37,10 +37,10 @@ from wellfound.scraper.auto_apply import auto_apply_to_job
 from wellfound.database.mongo_handler import WellfoundMongoHandler
 
 # Reuse shared AI + mailer modules
-from ai.ollama_handler import (
+from ai.llm_handler import (
     generate_email_body,
     generate_subject_line,
-    check_ollama_status,
+    check_llm_status,
 )
 from mailer.smtp_handler import SMTPHandler
 from mailer.email_verifier import verify_email
@@ -111,16 +111,18 @@ def run_pipeline():
         print("\n[Pipeline] ❌ Fix config errors above and retry.")
         return
 
-    # Ollama check
-    print("\n[Init] Checking Ollama status...")
-    ollama = check_ollama_status()
-    if not ollama["running"]:
-        print(f"[Init] ❌ Ollama not reachable at {Config.OLLAMA_BASE_URL}")
-        return
-    if not ollama["model_available"]:
-        print(f"[Init] ❌ Model '{Config.OLLAMA_MODEL}' not found in Ollama")
-        return
-    print(f"[Init] ✅ Ollama running | Model '{Config.OLLAMA_MODEL}' available")
+    # AI Provider check
+    print("\n[Init] Checking AI Provider status...")
+    try:
+        llm = check_llm_status()
+        if llm.get("running"):
+            print(f"[Init] ✅ Primary AI ({llm.get('provider', 'active')}) is ready")
+        elif llm.get("fallback", {}).get("running"):
+            print(f"[Init] ↪ Primary AI unavailable — Fallback AI is ready")
+        else:
+            print("[Init] ℹ️ AI provider offline or using local/direct templates")
+    except Exception as e:
+        print(f"[Init] ℹ️ AI check notice: {e}")
 
     # MongoDB
     print("\n[Init] Connecting to MongoDB...")

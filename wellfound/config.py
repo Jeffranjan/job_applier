@@ -35,19 +35,29 @@ class WellfoundConfig:
     # Role slugs from wellfound.com/role/<slug>
     ROLE_SLUGS: list[str] = _list(
         "WELLFOUND_ROLE_SLUGS",
-        "machine-learning-engineer,ai-engineer,data-scientist,"
-        "python-developer,ml-engineer,generative-ai-engineer,"
-        "ai-researcher,applied-scientist,llm-engineer"
+        "devops-engineer,site-reliability-engineer,cloud-engineer,"
+        "infrastructure-engineer,platform-engineer,devsecops-engineer,"
+        "systems-engineer,release-engineer,cloud-architect,"
+        "software-engineer,backend-engineer,full-stack-engineer,"
+        "python-developer,golang-developer,distributed-systems-engineer,"
+        "api-engineer,ai-engineer,generative-ai-engineer,"
+        "ai-infrastructure-engineer,mlops-engineer,llm-engineer,"
+        "machine-learning-engineer,applied-ai-engineer,data-engineer"
     )
-    # Optional location slug e.g. "india", "bengaluru", "remote"
-    LOCATION_SLUG: str = os.getenv("WELLFOUND_LOCATION", "india")
+    # Location slug: "worldwide", "remote", or specific country/city e.g. "india"
+    LOCATION_SLUG: str = os.getenv("WELLFOUND_LOCATION", "worldwide")
 
     # ── Filters ──────────────────────────────────────────────────
     MAX_TARGET_EXPERIENCE: float = float(os.getenv("MAX_TARGET_EXPERIENCE", "3"))
     TARGET_ROLE_KEYWORDS: list[str] = _list(
         "TARGET_ROLE_KEYWORDS",
-        "machine learning,ai,python,ml,data science,deep learning,"
-        "nlp,mlops,generative ai,genai,llm,ai engineer,ml engineer"
+        "devops,sre,site reliability,cloud engineer,platform engineer,"
+        "infrastructure engineer,devsecops,kubernetes,docker,terraform,"
+        "ansible,ci/cd,prometheus,grafana,aws,gcp,azure,linux,bash,"
+        "software engineer,backend engineer,full stack,python developer,"
+        "golang,microservices,fastapi,rest api,redis,postgresql,"
+        "generative ai,genai,llm,ai engineer,ai infrastructure,"
+        "mlops,llmops,machine learning,langchain,rag,vector database"
     )
 
     # ── Pipeline Mode ────────────────────────────────────────────

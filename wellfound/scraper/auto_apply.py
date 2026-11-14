@@ -75,35 +75,47 @@ def _generate_intro_note(job: dict, your_name: str, your_role: str,
                           your_skills: str, your_exp: str,
                           ollama_base: str, ollama_model: str,
                           max_words: int = 80) -> str:
-    """Generate a short AI intro note for the Wellfound apply modal."""
+    """Generate a short AI intro note for the Wellfound apply modal using unified AI or fallback."""
+    prompt = (
+        f"You are {your_name}, a {your_role} with {your_exp} of experience.\n"
+        f"Skills: {your_skills}\n\n"
+        f"Write a SHORT (under {max_words} words), confident, professional intro note "
+        f"for a job application to '{job.get('title', 'this role')}' at "
+        f"'{job.get('company', 'this company')}'.\n"
+        f"Job context:\n{job.get('description', '')[:500]}\n\n"
+        "Note: 2-3 sentences only. No greetings, no sign-off. Just the pitch. "
+        "Be direct, emphasizing hands-on cloud/DevOps, software development, or AI/MLOps matching their tech stack."
+    )
+
+    # 1. Try unified LLM handler (Bedrock / Gemini)
     try:
-        prompt = (
-            f"You are {your_name}, a {your_role} with {your_exp} of experience.\n"
-            f"Skills: {your_skills}\n\n"
-            f"Write a SHORT (under {max_words} words), confident, professional intro note "
-            f"for a job application to '{job.get('title', 'this role')}' at "
-            f"'{job.get('company', 'this company')}'.\n"
-            f"Job context:\n{job.get('description', '')[:500]}\n\n"
-            "Note: 2-3 sentences only. No greetings, no sign-off. Just the pitch. "
-            "Be direct and specific to their tech stack."
-        )
+        from ai.llm_handler import _generate_text
+        text, _ = _generate_text(prompt, max_tokens=150, temperature=0.7)
+        if text and len(text.split()) >= 10:
+            return text.strip()
+    except Exception:
+        pass
+
+    # 2. Try Ollama if running
+    try:
         resp = requests.post(
             f"{ollama_base}/api/generate",
             json={"model": ollama_model, "prompt": prompt,
                   "stream": False, "options": {"num_predict": 150}},
-            timeout=15,
+            timeout=10,
         )
         text = (resp.json().get("response") or "").strip()
-        if text:
+        if text and len(text.split()) >= 10:
             return text
     except Exception:
         pass
 
-    # Fallback
+    # 3. High-converting fallback
     return (
-        f"I'm an {your_role} with {your_exp} of hands-on experience in "
-        f"{your_skills[:80]}. My background aligns well with what your team is building. "
-        f"Happy to discuss further."
+        f"I'm a {your_role} with {your_exp} of hands-on experience across "
+        f"{your_skills[:90]}. My background in building scalable cloud infrastructure, "
+        f"CI/CD automation, backend engineering, and modern AI/ML tooling aligns directly with what your team is building. "
+        f"I would love to connect and discuss how I can contribute."
     )
 
 
@@ -131,7 +143,7 @@ def _handle_screening_questions(modal, candidate: dict) -> list[str]:
         const textareas = m.querySelectorAll('textarea');
         for (const ta of textareas) {
             if (!ta.value.trim() && !ta.disabled) {
-                setVal(ta, c.intro_note || `I am an ${c.role} with hands-on experience building ML pipelines and deploying scalable models. Excited to contribute to this team.`);
+                setVal(ta, c.intro_note || `I am a ${c.role} with hands-on experience in cloud infrastructure, backend development, CI/CD automation, and modern systems. Excited to contribute to this team.`);
                 logs.push(`Filled textarea [${ta.name || 'note'}]`);
             }
         }
