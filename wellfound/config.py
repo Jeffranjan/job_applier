@@ -117,37 +117,86 @@ class WellfoundConfig:
     HEADLESS: bool = _bool("HEADLESS", True)
 
     @classmethod
-    def display(cls):
-        mode = "🟢 FULL PIPELINE (Scrape + Apply + Email)" if cls.SCRAPE_MODE else "🟡 BACKLOG MODE (Skip Scrape ➜ Apply to DB Jobs + Email)"
+    def load_profile(cls, profile_name: str | None = None):
+        """Optionally load candidate profile overrides from profiles/<name>/profile.env."""
+        if not profile_name or profile_name.strip() in ("", "default"):
+            return
+        prof_file = _ROOT / "profiles" / profile_name.strip() / "profile.env"
+        if not prof_file.is_file():
+            print(f"[Config] ⚠️  Profile '{profile_name}' not found at {prof_file}")
+            return
+        from dotenv import dotenv_values
+        vals = dotenv_values(prof_file)
+        if vals.get("YOUR_NAME"):
+            cls.YOUR_NAME = str(vals["YOUR_NAME"]).strip()
+        if vals.get("YOUR_ROLE"):
+            cls.YOUR_ROLE = str(vals["YOUR_ROLE"]).strip()
+        if vals.get("YOUR_SKILLS"):
+            cls.YOUR_SKILLS = str(vals["YOUR_SKILLS"]).strip()
+        if vals.get("YOUR_EXPERIENCE"):
+            cls.YOUR_EXPERIENCE = str(vals["YOUR_EXPERIENCE"]).strip()
+        if vals.get("YOUR_MOBILE"):
+            cls.YOUR_MOBILE = str(vals["YOUR_MOBILE"]).strip()
+        if vals.get("YOUR_LINKEDIN"):
+            cls.YOUR_LINKEDIN = str(vals["YOUR_LINKEDIN"]).strip()
+        if vals.get("YOUR_GITHUB"):
+            cls.YOUR_GITHUB = str(vals["YOUR_GITHUB"]).strip()
+        if vals.get("RESUME_PATH"):
+            cls.RESUME_PATH = str(vals["RESUME_PATH"]).strip()
+        if vals.get("SMTP_EMAIL"):
+            cls.SMTP_EMAIL = str(vals["SMTP_EMAIL"]).strip()
+        if vals.get("SMTP_PASSWORD"):
+            cls.SMTP_PASSWORD = str(vals["SMTP_PASSWORD"]).strip()
+        if vals.get("TARGET_ROLE_KEYWORDS"):
+            cls.TARGET_ROLE_KEYWORDS = [x.strip() for x in str(vals["TARGET_ROLE_KEYWORDS"]).split(",") if x.strip()]
+        if vals.get("MAX_TARGET_EXPERIENCE"):
+            try:
+                cls.MAX_TARGET_EXPERIENCE = float(vals["MAX_TARGET_EXPERIENCE"])
+            except ValueError:
+                pass
+        print(f"[Config] 👤 Loaded candidate profile: '{profile_name}' ({cls.YOUR_NAME} | {cls.YOUR_ROLE})")
+
+    @classmethod
+    def display(cls, apply_only: bool = False, scrape_only: bool = False, limit: int | None = None, dry_run: bool = False):
+        if scrape_only:
+            mode = "🔍 SCRAPE-ONLY (Scrape Wellfound ➜ Save to MongoDB)"
+        elif apply_only:
+            mode = "⚡ APPLY-ONLY (Skip Scrape ➜ Apply Directly to Unapplied DB Jobs)"
+        elif cls.SCRAPE_MODE:
+            mode = "🟢 FULL PIPELINE (Scrape + Apply + Email)"
+        else:
+            mode = "🟡 BACKLOG MODE (Skip Scrape ➜ Apply to DB Jobs + Email)"
+
+        max_app = limit if limit is not None else cls.MAX_APPLIES_PER_DAY
         print("=" * 55)
         print("📋 WELLFOUND CONFIGURATION")
         print("=" * 55)
         print(f"  Pipeline Mode    : {mode}")
-        print(f"  Role Slugs       : {cls.ROLE_SLUGS[:3]}...")
+        if dry_run:
+            print(f"  Dry Run Mode     : 🧪 YES (Simulate applications without submitting)")
+        print(f"  Candidate        : {cls.YOUR_NAME} ({cls.YOUR_ROLE})")
+        print(f"  Role Slugs       : {cls.ROLE_SLUGS[:3]}... ({len(cls.ROLE_SLUGS)} total)")
         print(f"  Location         : {cls.LOCATION_SLUG}")
         print(f"  Auto Apply       : {'✅ Yes' if cls.AUTO_APPLY else '❌ No'}")
-        print(f"  Ollama Model     : {cls.OLLAMA_MODEL}")
-        print(f"  SMTP Email       : {cls.SMTP_EMAIL}")
-        print(f"  MongoDB URI      : {cls.MONGO_URI}")
-        print(f"  Your Role        : {cls.YOUR_ROLE}")
-        print(f"  Target Max Exp   : <= {cls.MAX_TARGET_EXPERIENCE} years")
-        print(f"  Max Applies/Day  : {cls.MAX_APPLIES_PER_DAY}")
+        print(f"  Max Applies/Run  : {max_app}")
         print(f"  Apply Cooldown   : {cls.APPLY_COOLDOWN_DAYS} days")
-        print(f"  Resume           : {cls.RESUME_PATH}")
+        print(f"  Target Max Exp   : <= {cls.MAX_TARGET_EXPERIENCE} years")
+        print(f"  MongoDB URI      : {cls.MONGO_URI}")
         print("=" * 55)
 
     @classmethod
-    def validate(cls):
+    def validate(cls, scrape_mode: bool | None = None, check_smtp: bool = True, check_auth: bool = True) -> bool:
         errors = []
-        if cls.SCRAPE_MODE:
+        if check_auth:
             if not cls.EMAIL:
-                errors.append("WELLFOUND_EMAIL is required")
+                errors.append("WELLFOUND_EMAIL is required in .env")
             if not cls.PASSWORD:
-                errors.append("WELLFOUND_PASSWORD is required")
-        if not cls.SMTP_EMAIL:
-            errors.append("SMTP_EMAIL is required")
-        if not cls.SMTP_PASSWORD:
-            errors.append("SMTP_PASSWORD is required")
+                errors.append("WELLFOUND_PASSWORD is required in .env")
+        if check_smtp:
+            if not cls.SMTP_EMAIL:
+                errors.append("SMTP_EMAIL is required (or pass --no-email)")
+            if not cls.SMTP_PASSWORD:
+                errors.append("SMTP_PASSWORD is required (or pass --no-email)")
         if errors:
             print("\n[Config] ❌ Missing required settings:")
             for e in errors:

@@ -85,6 +85,49 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Test SMTP login/connection with current .env settings and exit",
     )
+    parser.add_argument(
+        "--wellfound",
+        action="store_true",
+        help="Run Wellfound job automator instead of LinkedIn",
+    )
+    parser.add_argument(
+        "--apply-only", "--unapplied",
+        dest="apply_only",
+        action="store_true",
+        help="Wellfound: apply directly to unapplied jobs in MongoDB (skips scraping)",
+    )
+    parser.add_argument(
+        "--status", "--stats",
+        action="store_true",
+        help="Display MongoDB statistics (scraped, applied, pending unapplied) and exit",
+    )
+    parser.add_argument(
+        "--limit", "--max",
+        type=int,
+        default=None,
+        help="Maximum applications to submit in this run (e.g. --limit 20)",
+    )
+    parser.add_argument(
+        "--no-email",
+        action="store_true",
+        help="Skip recruiter email extraction & SMTP cold emailing",
+    )
+    parser.add_argument(
+        "--all-roles",
+        action="store_true",
+        help="Apply to all unapplied jobs without filtering by target keywords",
+    )
+    parser.add_argument(
+        "--cooldown",
+        type=int,
+        default=None,
+        help="Days before re-applying to a job",
+    )
+    parser.add_argument(
+        "--headed",
+        action="store_true",
+        help="Run browser visibly",
+    )
     mode_group = parser.add_mutually_exclusive_group()
     mode_group.add_argument(
         "--email-only",
@@ -434,6 +477,13 @@ def run_pipeline(scrape_only: bool = False):
 
 if __name__ == "__main__":
     args = parse_args()
+
+    # Route to Wellfound pipeline if requested
+    if args.wellfound or args.apply_only:
+        from wellfound.main import run_pipeline as run_wellfound_pipeline
+        run_wellfound_pipeline(args)
+        sys.exit(0)
+
     try:
         if args.profile:
             Config.load(args.profile)

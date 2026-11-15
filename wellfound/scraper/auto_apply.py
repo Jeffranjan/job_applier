@@ -295,6 +295,7 @@ def auto_apply_to_job(
     your_mobile: str = "",
     your_linkedin: str = "",
     your_github: str = "",
+    dry_run: bool = False,
 ) -> dict:
     """
     Navigate to job page, click Apply, handle screening questions, fill intro note, submit.
@@ -476,7 +477,14 @@ def auto_apply_to_job(
             _close_any_blocking_modal(page)
             return result
 
-        # ── Click Submit ──────────────────────────────────────────
+        # ── Click Submit (or preview in dry-run) ──────────────────
+        if dry_run:
+            print(f"[WF Apply] 🧪 DRY-RUN: Skipping submit click. Intro note preview ({len(intro_note.split())} words):\n    \"{intro_note}\"")
+            result["status"]  = "dry_run"
+            result["message"] = f"Dry run: simulated application for {job.get('title')}"
+            _close_any_blocking_modal(page)
+            return result
+
         _js_click_el(page, submit_btn)
         time.sleep(random.uniform(2.5, 3.5))
 
