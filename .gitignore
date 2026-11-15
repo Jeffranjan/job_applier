@@ -3,13 +3,15 @@
 .env.*
 !.env.example
 *.env
+profiles/*
+!profiles/_template/
+!profiles/_template/**
 
 # ─── LinkedIn Session & Sensitive Auth ──────────────────────
 /session/
 !/session/.gitkeep
 /session/cookies.json
 *.session
-
 # ─── Wellfound Session & Cookies ─────────────────────────────
 wellfound/session/*
 !wellfound/session/.gitkeep
@@ -27,7 +29,7 @@ debug_output/
 *.jpg
 *.jpeg
 *.html
-
+a.jpeg
 # ─── Personal Documents & Resumes ───────────────────────────
 *.pdf
 *.docx
