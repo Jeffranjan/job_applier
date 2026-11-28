@@ -75,35 +75,58 @@ def _generate_intro_note(job: dict, your_name: str, your_role: str,
                           your_skills: str, your_exp: str,
                           ollama_base: str, ollama_model: str,
                           max_words: int = 80) -> str:
-    """Generate a short AI intro note for the Wellfound apply modal."""
+    """Generate a short AI intro note for the Wellfound apply modal using unified AI or fallback."""
+    prompt = (
+        f"You are {your_name}, a {your_role} with {your_exp} of experience.\n"
+        f"Skills: {your_skills}\n\n"
+        f"Write a SHORT (under {max_words} words), confident, professional intro note "
+        f"for a job application to '{job.get('title', 'this role')}' at "
+        f"'{job.get('company', 'this company')}'.\n"
+        f"Job context:\n{job.get('description', '')[:500]}\n\n"
+        "Note: 2-3 sentences only. No greetings, no sign-off. Just the pitch. "
+        "Be direct, articulate, and emphasize your matching skills, measurable impact, or relevant domain expertise."
+    )
+
+    # 1. Try unified LLM handler (Bedrock / Gemini / Grok)
     try:
-        prompt = (
-            f"You are {your_name}, a {your_role} with {your_exp} of experience.\n"
-            f"Skills: {your_skills}\n\n"
-            f"Write a SHORT (under {max_words} words), confident, professional intro note "
-            f"for a job application to '{job.get('title', 'this role')}' at "
-            f"'{job.get('company', 'this company')}'.\n"
-            f"Job context:\n{job.get('description', '')[:500]}\n\n"
-            "Note: 2-3 sentences only. No greetings, no sign-off. Just the pitch. "
-            "Be direct and specific to their tech stack."
-        )
+        from ai.llm_handler import _generate_text
+        text, _ = _generate_text(prompt, max_tokens=150, temperature=0.7)
+        if text and len(text.split()) >= 10:
+            return text.strip()
+    except Exception:
+        pass
+
+    # 2. Try Ollama if running
+    try:
         resp = requests.post(
             f"{ollama_base}/api/generate",
             json={"model": ollama_model, "prompt": prompt,
                   "stream": False, "options": {"num_predict": 150}},
-            timeout=15,
+            timeout=10,
         )
         text = (resp.json().get("response") or "").strip()
-        if text:
+        if text and len(text.split()) >= 10:
             return text
     except Exception:
         pass
 
-    # Fallback
+    # 3. High-converting dynamic fallback tailored to candidate's domain
+    role_lower = your_role.lower()
+    skills_list = [s.strip() for s in your_skills.split(",") if s.strip()]
+    top_skills = ", ".join(skills_list[:4]) if skills_list else "analytics, stakeholder communication, and business solutions"
+
+    if any(k in role_lower for k in ["analyst", "business", "data", "product", "account", "customer", "operations", "success"]):
+        return (
+            f"I'm a {your_role} with {your_exp} of experience combining analytical rigor ({top_skills}) "
+            f"with exceptional stakeholder communication, executive presentation, and cross-functional leadership. "
+            f"I specialize in translating complex business metrics into actionable insights, driving client retention, and accelerating operational growth. "
+            f"I look forward to discussing how I can add immediate value to your team."
+        )
+
     return (
-        f"I'm an {your_role} with {your_exp} of hands-on experience in "
-        f"{your_skills[:80]}. My background aligns well with what your team is building. "
-        f"Happy to discuss further."
+        f"I'm a {your_role} with {your_exp} of hands-on experience and a strong technical background in {top_skills}. "
+        f"I specialize in building resilient systems, automating workflows, and bridging software engineering with modern reliability. "
+        f"I look forward to discussing how my experience directly aligns with your goals."
     )
 
 
@@ -131,7 +154,7 @@ def _handle_screening_questions(modal, candidate: dict) -> list[str]:
         const textareas = m.querySelectorAll('textarea');
         for (const ta of textareas) {
             if (!ta.value.trim() && !ta.disabled) {
-                setVal(ta, c.intro_note || `I am an ${c.role} with hands-on experience building ML pipelines and deploying scalable models. Excited to contribute to this team.`);
+                setVal(ta, c.intro_note || `I am a Software Engineer with strong hands-on expertise in backend development, cloud platforms (AWS/GCP), and DevOps/automation (Docker, Kubernetes, CI/CD). Excited to bring strong engineering and cloud practices to your team.`);
                 logs.push(`Filled textarea [${ta.name || 'note'}]`);
             }
         }
@@ -283,6 +306,7 @@ def auto_apply_to_job(
     your_mobile: str = "",
     your_linkedin: str = "",
     your_github: str = "",
+    dry_run: bool = False,
 ) -> dict:
     """
     Navigate to job page, click Apply, handle screening questions, fill intro note, submit.
@@ -304,6 +328,7 @@ def auto_apply_to_job(
 
         url = job.get("apply_url", "")
         if not url:
+            result["status"]  = "not_available"
             result["message"] = "No apply URL"
             return result
 
@@ -356,7 +381,8 @@ def auto_apply_to_job(
                 result["message"] = "Already applied to this job"
                 return result
 
-            result["message"] = "Apply button not found on page"
+            result["status"]  = "not_available"
+            result["message"] = "Apply button not found on page (job unavailable or closed)"
             return result
 
         # Check if external ATS link
@@ -384,7 +410,8 @@ def auto_apply_to_job(
                     break
 
         if not modal:
-            result["message"] = "Modal did not open"
+            result["status"]  = "not_available"
+            result["message"] = "Apply modal did not open (unresponsive or closed)"
             return result
 
         # ── Check for Ineligibility / Location Restrictions ───────
@@ -452,6 +479,7 @@ def auto_apply_to_job(
         )
 
         if not submit_btn:
+            result["status"]  = "not_available"
             result["message"] = "Submit button not found in modal"
             _close_any_blocking_modal(page)
             return result
@@ -464,7 +492,14 @@ def auto_apply_to_job(
             _close_any_blocking_modal(page)
             return result
 
-        # ── Click Submit ──────────────────────────────────────────
+        # ── Click Submit (or preview in dry-run) ──────────────────
+        if dry_run:
+            print(f"[WF Apply] 🧪 DRY-RUN: Skipping submit click. Intro note preview ({len(intro_note.split())} words):\n    \"{intro_note}\"")
+            result["status"]  = "dry_run"
+            result["message"] = f"Dry run: simulated application for {job.get('title')}"
+            _close_any_blocking_modal(page)
+            return result
+
         _js_click_el(page, submit_btn)
         time.sleep(random.uniform(2.5, 3.5))
 

@@ -5,10 +5,28 @@ LinkedIn Post Scraper → Email Extractor → MongoDB Dedup → Ollama AI → SM
 Run: python main.py
 """
 
+import argparse
 import sys
 import os
 import time
 from datetime import datetime
+
+# UTF-8 output so emoji logs don't crash when piped / redirected to a file (Windows cp1252)
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+if hasattr(sys.stderr, "reconfigure"):
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+
+try:
+    import pymongo  # noqa: F401  (fail fast with a helpful message instead of a traceback)
+except ModuleNotFoundError:
+    print("[SETUP ERROR] Project packages not found in this Python:")
+    print(f"   {sys.executable}")
+    print("Activate the virtual environment first, then re-run:")
+    print("   .venv\\Scripts\\activate          (Windows PowerShell)")
+    print("   source .venv/bin/activate        (Linux / macOS)")
+    print("Or run directly:  .venv\\Scripts\\python.exe main.py ...")
+    sys.exit(1)
 
 # ── Setup path ─────────────────────────────────────────────
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -18,9 +36,14 @@ from database.mongo_handler import MongoHandler
 from scraper.session_manager import get_authenticated_browser
 from scraper.linkedin_scraper import run_scraper
 from scraper.email_extractor import extract_emails_from_posts
-from ai.ollama_handler import generate_email_body, generate_subject_line, check_ollama_status
+from ai.llm_handler import (
+    check_llm_status,
+    generate_email_body,
+    generate_email_content,
+    generate_subject_line,
+)
 from ai.relevance_filter import is_job_relevant
-from mailer.email_verifier import verify_email
+from mailer.email_verifier import verify_email, is_personal_email
 from mailer.smtp_handler import SMTPHandler
 
 
@@ -33,8 +56,14 @@ def print_banner():
     """)
 
 
-def print_mode_banner(scrape_mode: bool):
-    if scrape_mode:
+def print_mode_banner(scrape_mode: bool, scrape_only: bool = False):
+    if scrape_only:
+        print("""
+┌──────────────────────────────────────────────────────────┐
+│  🔍 MODE: SCRAPE-ONLY (LinkedIn ➜ Extract ➜ MongoDB)     │
+│     Scrape posts ➜ Extract emails ➜ Save to DB (no send) │
+└──────────────────────────────────────────────────────────┘""")
+    elif scrape_mode:
         print("""
 ┌──────────────────────────────────────────────────────────┐
 │  🟢 MODE: FULL PIPELINE                                  │
@@ -54,31 +83,169 @@ def print_step(step: int, title: str):
     print(f"{'='*55}")
 
 
-def run_pipeline():
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    """Parse optional CLI overrides for profile, dry-run, and scrape mode."""
+    parser = argparse.ArgumentParser(description="LinkedIn AI Job Application Automator")
+    parser.add_argument(
+        "--profile",
+        type=str,
+        default=None,
+        help="Profile folder under profiles/<name>/profile.env (e.g. --profile devops)",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Run scraping, filtering, verification, and AI drafting without sending SMTP emails",
+    )
+    parser.add_argument(
+        "--test-smtp",
+        action="store_true",
+        help="Test SMTP login/connection with current .env settings and exit",
+    )
+    parser.add_argument(
+        "--wellfound",
+        action="store_true",
+        help="Run Wellfound job automator instead of LinkedIn",
+    )
+    parser.add_argument(
+        "--naukri",
+        action="store_true",
+        help="Run Naukri.com automator (scrape -> auto-apply -> recruiter email) instead of LinkedIn",
+    )
+    parser.add_argument(
+        "--remote-radar", "--remote",
+        dest="remote_radar",
+        action="store_true",
+        help="Run Global Remote/Contract Radar (public job APIs -> CSV + cold email) instead of LinkedIn",
+    )
+    parser.add_argument(
+        "--open",
+        action="store_true",
+        help="Remote Radar: open every matched job link in your browser",
+    )
+    parser.add_argument(
+        "--title",
+        type=str,
+        default=None,
+        help="Remote Radar: job title must contain one of these words, comma-separated (e.g. devops)",
+    )
+    parser.add_argument(
+        "--sources",
+        type=str,
+        default=None,
+        help="Remote Radar: only these job boards, comma-separated (himalayas, remotive, jobicy, remoteok, "
+             "hn_hiring, weworkremotely, workingnomads, arbeitnow)",
+    )
+    parser.add_argument(
+        "--apply-only", "--unapplied", "--backlog-only",
+        dest="apply_only",
+        action="store_true",
+        help="Wellfound/Naukri/Remote Radar: skip scraping and use jobs already in MongoDB",
+    )
+    parser.add_argument(
+        "--status", "--stats",
+        action="store_true",
+        help="Display MongoDB statistics (scraped, applied, pending unapplied) and exit",
+    )
+    parser.add_argument(
+        "--limit", "--max",
+        type=int,
+        default=None,
+        help="Maximum applications to submit in this run (e.g. --limit 20)",
+    )
+    parser.add_argument(
+        "--no-email",
+        action="store_true",
+        help="Skip recruiter email extraction & SMTP cold emailing",
+    )
+    parser.add_argument(
+        "--all-roles",
+        action="store_true",
+        help="Apply to all unapplied jobs without filtering by target keywords",
+    )
+    parser.add_argument(
+        "--cooldown",
+        type=int,
+        default=None,
+        help="Days before re-applying to a job",
+    )
+    parser.add_argument(
+        "--headed",
+        action="store_true",
+        help="Run browser visibly",
+    )
+    parser.add_argument(
+        "--kubernetes", "--k8s",
+        dest="kubernetes",
+        action="store_true",
+        help="Kubernetes roles only on LinkedIn, Naukri or Remote Radar (K8s search + strict K8s relevance filter)",
+    )
+    mode_group = parser.add_mutually_exclusive_group()
+    mode_group.add_argument(
+        "--email-only",
+        action="store_true",
+        help="Skip LinkedIn scraping and process the existing MongoDB backlog",
+    )
+    mode_group.add_argument(
+        "--scrape",
+        action="store_true",
+        help="Force full scraping + email pipeline regardless of SCRAPE_MODE in .env",
+    )
+    mode_group.add_argument(
+        "--scrape-only",
+        action="store_true",
+        help="Only scrape LinkedIn posts and save extracted emails to MongoDB (skip AI & SMTP)",
+    )
+    return parser.parse_args(argv)
+
+
+def run_pipeline(scrape_only: bool = False):
     """Main pipeline execution"""
     print_banner()
-    print_mode_banner(Config.SCRAPE_MODE)
+    print_mode_banner(Config.SCRAPE_MODE, scrape_only=scrape_only)
+    if Config.DRY_RUN:
+        print("  🧪 DRY RUN ENABLED — Emails will be drafted and previewed, NOT sent.\n")
     start_time = datetime.now()
 
     # ── Validate Config ────────────────────────────────────
     print("[Init] Validating configuration...")
     try:
-        Config.validate()
-        Config.display()
+        Config.validate(
+            check_smtp=not (Config.DRY_RUN or scrape_only),
+            check_resume=not scrape_only,
+        )
+        Config.display(scrape_only=scrape_only)
     except ValueError as e:
         print(f"\n{e}")
         sys.exit(1)
 
-    # ── Check Ollama Status ────────────────────────────────
-    print("\n[Init] Checking Ollama status...")
-    ollama_status = check_ollama_status()
-    if ollama_status["running"]:
-        print(f"[Init] ✅ Ollama running | Model '{Config.OLLAMA_MODEL}' available: {ollama_status['model_available']}")
-        if not ollama_status["model_available"]:
-            print(f"[Init] ⚠️  Available models: {ollama_status['available_models']}")
-            print(f"[Init] ⚠️  Run: ollama pull {Config.OLLAMA_MODEL}")
-    else:
-        print("[Init] ⚠️  Ollama not running. Will use fallback email template.")
+    # ── Check AI Provider Status ───────────────────────────
+    if not scrape_only:
+        print(f"\n[Init] Checking AI provider ({Config.AI_PROVIDER})...")
+        llm_status = check_llm_status()
+        if llm_status["running"]:
+            print(
+                f"[Init] ✅ {Config.AI_PROVIDER.upper()} ready | "
+                f"Model '{llm_status['configured_model']}' available: {llm_status['model_available']} "
+                f"({llm_status.get('note', '')})"
+            )
+            if not llm_status["model_available"] and llm_status.get("available_models"):
+                print(f"[Init] ⚠️  Available models: {llm_status['available_models']}")
+        else:
+            print(f"[Init] ⚠️  {llm_status.get('note', 'AI provider unavailable')}.")
+
+        fb_status = llm_status.get("fallback")
+        if fb_status:
+            fb_name = fb_status["provider"].upper()
+            if fb_status["running"]:
+                print(
+                    f"[Init] 🔁 Fallback {fb_name} ready | "
+                    f"Model '{fb_status['configured_model']}' available: {fb_status['model_available']}"
+                )
+            else:
+                print(f"[Init] ⚠️  Fallback {fb_name} not ready ({fb_status.get('note', '')}) — DevOps templates will be used if primary fails.")
+        elif not llm_status["running"]:
+            print("[Init] ℹ️  Will use DevOps fallback email templates.")
 
     # ── Connect to MongoDB ─────────────────────────────────
     print("\n[Init] Connecting to MongoDB...")
@@ -87,6 +254,7 @@ def run_pipeline():
     # ── Track totals for summary (initialized here so always defined) ──────
     all_posts = []
     email_records = []
+    newly_saved_emails: set[str] = set()
 
     if Config.SCRAPE_MODE:
         # ─────────────────────────────────────────────────────────
@@ -142,27 +310,68 @@ def run_pipeline():
             for record in email_records:
                 if db.save_email(record):
                     new_emails += 1
+                    newly_saved_emails.add(record["email"].lower().strip())
             print(f"[Pipeline] 💾 {new_emails} new emails saved | {len(email_records) - new_emails} already in DB")
         else:
-            print("[Pipeline] ℹ️  No relevant posts — will still check MongoDB backlog below.")
+            print("[Pipeline] ℹ️  No relevant posts found in this scrape.")
+
+        if scrape_only:
+            elapsed = int((datetime.now() - start_time).total_seconds())
+            stats = db.get_stats()
+            profile_flag = f" --profile {Config.PROFILE_NAME}" if Config.PROFILE_NAME != "default" else ""
+            print(f"""
+╔══════════════════════════════════════════════════════════╗
+║                 SCRAPE-ONLY COMPLETE ✅                  ║
+╠══════════════════════════════════════════════════════════╣
+║  Database               : {Config.MONGO_DB:<30}║
+║  Posts Scraped Today    : {len(all_posts):<30}║
+║  Relevant Posts         : {len(relevant_posts):<30}║
+║  Emails Extracted Today : {len(email_records):<30}║
+║  New Emails Saved       : {len(newly_saved_emails):<30}║
+╠══════════════════════════════════════════════════════════╣
+║  Total Posts in DB      : {stats['total_posts_scraped']:<30}║
+║  Total Emails in DB     : {stats['total_emails_extracted']:<30}║
+║  Time Taken             : {f"{elapsed}s":<30}║
+╚══════════════════════════════════════════════════════════╝
+ℹ️  Emails saved as pending. To send later (once SMTP is set):
+   python main.py{profile_flag} --email-only
+""")
+            db.close()
+            return
 
     else:
         # ─────────────────────────────────────────────────────────
         # SCRAPE_MODE = false → skip Steps 1-3 entirely
         # ─────────────────────────────────────────────────────────
         print("\n[Pipeline] ⏭️  SCRAPE_MODE=false — Skipping Steps 1-3 (no browser launched)")
-        print("[Pipeline] 📂 Loading emails directly from MongoDB backlog...")
+        print("[Pipeline] 📂 Loading unsent pending emails from MongoDB backlog...")
 
     # ─────────────────────────────────────────────────────────
-    # STEP 4: Filter via MongoDB (Cooldown Check)
+    # STEP 4: Filter via MongoDB (Newly Scraped / Pending Only)
     # ─────────────────────────────────────────────────────────
-    print_step(4, f"COOLDOWN FILTER ({Config.EMAIL_COOLDOWN_DAYS} DAYS)")
+    print_step(4, "FILTER NEWLY SCRAPED / PENDING EMAILS")
 
-    pending_emails = db.get_pending_emails()
+    if Config.SCRAPE_MODE:
+        if not newly_saved_emails:
+            print("[Pipeline] ℹ️  No new emails scraped in this run (skipping already-saved emails in DB).")
+            print("[Pipeline]    Run with --email-only if you want to send unsent pending backlog.")
+            db.close()
+            return
+        pending_emails = db.get_pending_emails(only_emails=newly_saved_emails)
+        print(f"[Pipeline] 🆕 {len(pending_emails)} newly scraped email(s) queued (saved DB backlog skipped)")
+    else:
+        pending_emails = db.get_pending_emails()
+
+    if Config.KUBERNETES_MODE and pending_emails:
+        before = len(pending_emails)
+        pending_emails = [
+            r for r in pending_emails
+            if is_job_relevant(r.get("post_text", ""))[0]
+        ]
+        print(f"[Pipeline] ☸️  Kubernetes filter: {len(pending_emails)}/{before} pending email(s) are Kubernetes roles")
 
     if not pending_emails:
-        print(f"[Pipeline] ✅ All emails are on cooldown (mailed within last {Config.EMAIL_COOLDOWN_DAYS} days)")
-        print("[Pipeline] Nothing to send today.")
+        print("[Pipeline] ✅ No unsent pending emails to process.")
         db.close()
         return
 
@@ -171,13 +380,27 @@ def run_pipeline():
     # ─────────────────────────────────────────────────────────
     print_step(5, "VERIFY RECIPIENT EMAILS (DNS & MX RECORDS)")
 
+    sent_today = db.get_sent_count_today()
+    remaining_quota = max(0, Config.MAX_EMAILS_PER_DAY - sent_today)
+    if remaining_quota == 0:
+        print(f"[Pipeline] ⚠️  Daily limit already reached ({sent_today}/{Config.MAX_EMAILS_PER_DAY} sent today). Stopping.")
+        db.close()
+        return
+
     verified_emails = []
     for record in pending_emails:
         target_email = record.get("email", "")
+
+        if Config.SKIP_PERSONAL_EMAILS and is_personal_email(target_email):
+            print(f"[Verifier] ⏭️  Skipping personal email (SKIP_PERSONAL_EMAILS=true): {target_email}")
+            continue
+
         is_valid, reason = verify_email(target_email)
         if is_valid:
             verified_emails.append(record)
             print(f"[Verifier] ✅ {target_email} -> Active Mail Server confirmed")
+            if len(verified_emails) >= remaining_quota:
+                break
         else:
             print(f"[Verifier] ⚠️  Skipping {target_email}: {reason}")
             db.mark_email_invalid(target_email, reason)
@@ -187,27 +410,34 @@ def run_pipeline():
         db.close()
         return
 
-    # Respect daily max limit
-    if len(verified_emails) > Config.MAX_EMAILS_PER_DAY:
-        print(f"[Pipeline] ⚠️  {len(verified_emails)} emails verified, limiting to {Config.MAX_EMAILS_PER_DAY}/day")
-        verified_emails = verified_emails[:Config.MAX_EMAILS_PER_DAY]
-
-    print(f"[Pipeline] 🎯 {len(verified_emails)} verified emails ready to send")
+    print(f"[Pipeline] 🎯 {len(verified_emails)} verified emails ready to send (remaining daily quota: {remaining_quota})")
 
     # ─────────────────────────────────────────────────────────
-    # STEP 6: Generate AI Emails via Ollama
+    # STEP 6: Generate AI Emails
     # ─────────────────────────────────────────────────────────
-    print_step(6, f"GENERATE EMAILS WITH OLLAMA ({Config.OLLAMA_MODEL.upper()})")
+    model_map = {
+        "bedrock": Config.BEDROCK_MODEL_ID,
+        "gemini": Config.GEMINI_MODEL,
+        "grok": Config.GROK_MODEL,
+        "ollama": Config.OLLAMA_MODEL,
+    }
+    active_model = model_map.get(Config.AI_PROVIDER, Config.BEDROCK_MODEL_ID)
+    fb_parts = []
+    if Config.AI_FALLBACK_PROVIDER not in ("", "none", Config.AI_PROVIDER):
+        fb_parts.append(Config.AI_FALLBACK_PROVIDER.upper())
+    if Config.GROK_API_KEY and "GROK" not in fb_parts and Config.AI_PROVIDER != "grok":
+        fb_parts.append("GROK")
+    fb_label = f" | FALLBACK: {' -> '.join(fb_parts)}" if fb_parts else ""
+    print_step(6, f"GENERATE EMAILS WITH {Config.AI_PROVIDER.upper()} ({active_model}){fb_label}")
 
     email_queue = []
     for i, record in enumerate(verified_emails, 1):
-        print(f"\n[Ollama] [{i}/{len(verified_emails)}] Generating email for: {record['email']}")
+        print(f"\n[{Config.AI_PROVIDER.upper()}] [{i}/{len(verified_emails)}] Generating email for: {record['email']}")
 
-        post_text = record.get("post_text", "AI/ML job opportunity")
+        post_text = record.get("post_text", f"{Config.YOUR_ROLE} job opportunity")
         company = record.get("company", "")
 
-        body = generate_email_body(post_text, company)
-        subject = generate_subject_line(post_text, company)
+        subject, body = generate_email_content(post_text, company)
 
         email_queue.append({
             "email": record["email"],
@@ -217,48 +447,64 @@ def run_pipeline():
             "company": company,
         })
 
-        # Brief delay between Ollama calls
-        if i < len(verified_emails):
-            time.sleep(2)
+        # Local Ollama benefits from brief cooldown; Bedrock pacing is managed in llm_handler
+        if Config.AI_PROVIDER == "ollama" and i < len(verified_emails):
+            time.sleep(2.0)
 
     # ─────────────────────────────────────────────────────────
-    # STEP 7: Send Emails via SMTP
+    # STEP 7: Send Emails via SMTP (or Preview in Dry Run)
     # ─────────────────────────────────────────────────────────
-    print_step(7, "SEND EMAILS VIA SMTP")
+    if Config.DRY_RUN:
+        print_step(7, "DRY RUN PREVIEW (SMTP SKIPPED)")
+        for i, item in enumerate(email_queue, 1):
+            print(f"\n[DryRun] [{i}/{len(email_queue)}] To: {item['email']}")
+            print(f"[DryRun] Subject: {item['subject']}")
+            print(f"[DryRun] Body preview: {item['body'][:220].replace(chr(10), ' ')}...")
+        results = [{"email": item["email"], "status": "dry_run"} for item in email_queue]
+        print_step(8, "LOG RESULTS TO MONGODB (SKIPPED IN DRY RUN)")
+    else:
+        print_step(7, "SEND EMAILS VIA SMTP")
 
-    mailer = SMTPHandler()
+        mailer = SMTPHandler()
 
-    # Test connection first
-    if not mailer.test_connection():
-        print("[Pipeline] ❌ SMTP connection failed. Check your .env SMTP settings.")
-        db.close()
-        return
+        # Test connection first
+        if not mailer.test_connection():
+            print("[Pipeline] ❌ SMTP connection failed. Check your .env SMTP settings.")
+            db.close()
+            return
 
-    results = mailer.send_batch(email_queue)
+        results = []
 
-    # ─────────────────────────────────────────────────────────
-    # STEP 8: Log Results to MongoDB
-    # ─────────────────────────────────────────────────────────
-    print_step(8, "LOG RESULTS TO MONGODB")
+        def _persist_result(item: dict, result: dict):
+            results.append(result)
+            if result["status"] == "sent":
+                db.log_sent_email(
+                    email=result["email"],
+                    subject=item.get("subject", ""),
+                    body=item.get("body", ""),
+                    post_url=result.get("post_url", ""),
+                    company=result.get("company", ""),
+                )
+            elif result["status"] == "failed":
+                if result.get("permanent_failure"):
+                    db.update_email_status(result["email"], "bounced")
+                else:
+                    print(f"[Pipeline] ⚠️  Transient send failure for {result['email']} — keeping pending for retry")
 
-    for result in results:
-        if result["status"] == "sent":
-            # Find matching email queue item for body/subject
-            matched = next((e for e in email_queue if e["email"] == result["email"]), {})
-            db.log_sent_email(
-                email=result["email"],
-                subject=matched.get("subject", ""),
-                body=matched.get("body", ""),
-                post_url=result.get("post_url", ""),
-                company=result.get("company", ""),
-            )
-        elif result["status"] == "failed":
-            db.update_email_status(result["email"], "bounced")
+        try:
+            mailer.send_batch(email_queue, on_result=_persist_result)
+        except KeyboardInterrupt:
+            print("\n[Pipeline] ⚠️  Batch interrupted — already-sent emails were saved to MongoDB.")
+
+        # ─────────────────────────────────────────────────────────
+        # STEP 8: Log Results to MongoDB (Persisted per email above)
+        # ─────────────────────────────────────────────────────────
+        print_step(8, "MONGODB SYNC COMPLETE")
 
     # ─────────────────────────────────────────────────────────
     # FINAL SUMMARY
     # ─────────────────────────────────────────────────────────
-    elapsed = (datetime.now() - start_time).seconds
+    elapsed = int((datetime.now() - start_time).total_seconds())
     stats = db.get_stats()
 
     mode_str = "🟢 FULL PIPELINE" if Config.SCRAPE_MODE else "🟡 EMAIL-ONLY MODE"
@@ -290,4 +536,63 @@ def run_pipeline():
 
 
 if __name__ == "__main__":
-    run_pipeline()
+    args = parse_args()
+
+    platforms = [n for n, on in (("--naukri", args.naukri), ("--remote-radar", args.remote_radar),
+                                 ("--wellfound", args.wellfound)) if on]
+    if len(platforms) > 1:
+        print(f"[CLI ERROR] Pick one platform per run, got: {' '.join(platforms)}")
+        sys.exit(2)
+
+    # Route to other platforms if requested
+    if args.naukri:
+        from naukri.main import run_pipeline as run_naukri_pipeline
+        run_naukri_pipeline(args)
+        sys.exit(0)
+    if args.remote_radar:
+        from remote_radar.main import run_pipeline as run_remote_radar_pipeline
+        run_remote_radar_pipeline(args)
+        sys.exit(0)
+    if args.wellfound or args.apply_only:
+        from wellfound.main import run_pipeline as run_wellfound_pipeline
+        run_wellfound_pipeline(args)
+        sys.exit(0)
+
+    try:
+        if args.profile:
+            Config.load(args.profile)
+    except ValueError as e:
+        print(f"\n{e}")
+        sys.exit(1)
+
+    if args.status:
+        # LinkedIn stats only — never start a scrape/send run from --status
+        db = MongoHandler()
+        stats = db.get_stats()
+        pending = len(db.get_pending_emails())
+        db.close()
+        print(f"\n📊 LINKEDIN STATUS (profile: {Config.PROFILE_NAME} | DB: {Config.MONGO_DB})")
+        print(f"  Posts scraped      : {stats['total_posts_scraped']}")
+        print(f"  Emails extracted   : {stats['total_emails_extracted']}")
+        print(f"  Pending (sendable) : {pending}")
+        print(f"  Sent total / today : {stats['total_sent']} / {stats['sent_today']} (max {Config.MAX_EMAILS_PER_DAY}/day)")
+        print(f"  Replied / bounced  : {stats['replied']} / {stats['bounced']} (reply rate {stats['reply_rate']})")
+        sys.exit(0)
+
+    if args.test_smtp:
+        try:
+            Config.validate()
+        except ValueError as e:
+            print(f"\n{e}")
+            sys.exit(1)
+        ok = SMTPHandler().test_connection()
+        sys.exit(0 if ok else 1)
+    if args.dry_run:
+        Config.DRY_RUN = True
+    if args.kubernetes:
+        Config.enable_kubernetes_mode()
+    if args.email_only:
+        Config.SCRAPE_MODE = False
+    elif args.scrape or args.scrape_only:
+        Config.SCRAPE_MODE = True
+    run_pipeline(scrape_only=args.scrape_only)

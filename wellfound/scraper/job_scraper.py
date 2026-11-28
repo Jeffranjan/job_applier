@@ -161,39 +161,55 @@ def _scrape_role_pages(
     page: Page,
     slug: str,
     max_pages: int = 3,
+    location_slug: str = "",
 ) -> list[dict]:
     """
     Scrape multiple pages of a role listing.
-    URL: wellfound.com/role/r/<slug>?page=N  (no location — works globally)
+    Supports global worldwide feed (/role/r/<slug>) as well as remote-specific feed (/role/l/remote/<slug>).
     """
     all_jobs: list[dict] = []
     seen_ids: set        = set()
 
-    for pg in range(1, max_pages + 1):
-        if pg == 1:
-            url = f"{WELLFOUND_BASE}/role/r/{slug}"
-        else:
-            url = f"{WELLFOUND_BASE}/role/r/{slug}?page={pg}"
+    loc = (location_slug or "").strip().lower()
 
-        print(f"[WF Scraper]   Page {pg}: {url}")
-        try:
-            page.goto(url, wait_until="load", timeout=40000)
-            _wait_for_react(page, seconds=7)
+    # Determine URL prefixes based on location preference
+    url_prefixes = []
+    if loc in ("", "worldwide", "global", "all"):
+        # Worldwide: scrape global feed (which includes worldwide & remote)
+        url_prefixes.append(f"{WELLFOUND_BASE}/role/r/{slug}")
+        # Also include remote-specific route for 100% remote coverage
+        url_prefixes.append(f"{WELLFOUND_BASE}/role/l/remote/{slug}")
+    elif loc == "remote":
+        url_prefixes.append(f"{WELLFOUND_BASE}/role/l/remote/{slug}")
+    else:
+        url_prefixes.append(f"{WELLFOUND_BASE}/role/l/{loc}/{slug}")
 
-            jobs = _parse_apollo_state(page)
-            new  = [j for j in jobs if j["job_id"] not in seen_ids]
-            seen_ids.update(j["job_id"] for j in new)
-            all_jobs.extend(new)
-            print(f"[WF Scraper]   → {len(new)} jobs on page {pg} ({len(all_jobs)} total)")
+    for base_url in url_prefixes:
+        for pg in range(1, max_pages + 1):
+            if pg == 1:
+                url = base_url
+            else:
+                url = f"{base_url}?page={pg}"
 
-            if not new:
-                break   # no more pages
+            print(f"[WF Scraper]   Page {pg}: {url}")
+            try:
+                page.goto(url, wait_until="load", timeout=40000)
+                _wait_for_react(page, seconds=7)
 
-        except Exception as e:
-            print(f"[WF Scraper]   Page {pg} error: {e}")
-            break
+                jobs = _parse_apollo_state(page)
+                new  = [j for j in jobs if j["job_id"] not in seen_ids]
+                seen_ids.update(j["job_id"] for j in new)
+                all_jobs.extend(new)
+                print(f"[WF Scraper]   → {len(new)} jobs on page {pg} ({len(all_jobs)} total)")
 
-        time.sleep(random.uniform(2, 4))
+                if not new:
+                    break   # no more pages for this URL prefix
+
+            except Exception as e:
+                print(f"[WF Scraper]   Page {pg} error: {e}")
+                break
+
+            time.sleep(random.uniform(2, 4))
 
     return all_jobs
 
@@ -203,7 +219,7 @@ def _scrape_role_pages(
 def scrape_wellfound_jobs(
     page: Page,
     role_slugs: list[str],
-    location_slug: str = "",     # NOTE: Wellfound serves personalised results
+    location_slug: str = "worldwide",
     max_per_role: int = 60,      # jobs per role (3 pages × 20)
 ) -> list[dict]:
     """
@@ -214,11 +230,11 @@ def scrape_wellfound_jobs(
     seen_ids: set        = set()
 
     for slug in role_slugs:
-        print(f"\n[WF Scraper] Scraping role: '{slug}'")
+        print(f"\n[WF Scraper] Scraping role: '{slug}' | Location: '{location_slug or 'worldwide'}'")
 
         # Scrape up to 3 pages per role
         max_pages = max(1, min(3, max_per_role // 20))
-        jobs      = _scrape_role_pages(page, slug, max_pages=max_pages)
+        jobs      = _scrape_role_pages(page, slug, max_pages=max_pages, location_slug=location_slug)
 
         # Deduplicate globally
         new_count = 0
