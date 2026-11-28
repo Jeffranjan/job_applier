@@ -106,7 +106,7 @@ def export_via_playwright() -> bool:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="LinkedIn Cookie Export Tool")
-    parser.add_argument("--profile", type=str, default=None, help="Profile name (e.g., sakshi)")
+    parser.add_argument("--profile", type=str, default=None, help="Profile name (e.g., devops)")
     args = parser.parse_args()
     if args.profile:
         Config.load(args.profile)

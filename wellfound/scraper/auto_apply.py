@@ -84,10 +84,10 @@ def _generate_intro_note(job: dict, your_name: str, your_role: str,
         f"'{job.get('company', 'this company')}'.\n"
         f"Job context:\n{job.get('description', '')[:500]}\n\n"
         "Note: 2-3 sentences only. No greetings, no sign-off. Just the pitch. "
-        "Be direct, emphasizing hands-on cloud/DevOps, software development, or AI/MLOps matching their tech stack."
+        "Be direct, articulate, and emphasize your matching skills, measurable impact, or relevant domain expertise."
     )
 
-    # 1. Try unified LLM handler (Bedrock / Gemini)
+    # 1. Try unified LLM handler (Bedrock / Gemini / Grok)
     try:
         from ai.llm_handler import _generate_text
         text, _ = _generate_text(prompt, max_tokens=150, temperature=0.7)
@@ -110,12 +110,23 @@ def _generate_intro_note(job: dict, your_name: str, your_role: str,
     except Exception:
         pass
 
-    # 3. High-converting fallback (Software Engineer with strong Cloud & DevOps focus)
+    # 3. High-converting dynamic fallback tailored to candidate's domain
+    role_lower = your_role.lower()
+    skills_list = [s.strip() for s in your_skills.split(",") if s.strip()]
+    top_skills = ", ".join(skills_list[:4]) if skills_list else "analytics, stakeholder communication, and business solutions"
+
+    if any(k in role_lower for k in ["analyst", "business", "data", "product", "account", "customer", "operations", "success"]):
+        return (
+            f"I'm a {your_role} with {your_exp} of experience combining analytical rigor ({top_skills}) "
+            f"with exceptional stakeholder communication, executive presentation, and cross-functional leadership. "
+            f"I specialize in translating complex business metrics into actionable insights, driving client retention, and accelerating operational growth. "
+            f"I look forward to discussing how I can add immediate value to your team."
+        )
+
     return (
-        f"I'm a Software Engineer with {your_exp} of hands-on experience and a strong passion for "
-        f"backend development, cloud infrastructure (AWS/GCP), and DevOps automation (Kubernetes, Docker, CI/CD). "
-        f"I specialize in building resilient services, automating deployment pipelines, and bridging software engineering with modern cloud reliability. "
-        f"I look forward to discussing how I can contribute to your engineering goals."
+        f"I'm a {your_role} with {your_exp} of hands-on experience and a strong technical background in {top_skills}. "
+        f"I specialize in building resilient systems, automating workflows, and bridging software engineering with modern reliability. "
+        f"I look forward to discussing how my experience directly aligns with your goals."
     )
 
 
@@ -317,6 +328,7 @@ def auto_apply_to_job(
 
         url = job.get("apply_url", "")
         if not url:
+            result["status"]  = "not_available"
             result["message"] = "No apply URL"
             return result
 
@@ -369,7 +381,8 @@ def auto_apply_to_job(
                 result["message"] = "Already applied to this job"
                 return result
 
-            result["message"] = "Apply button not found on page"
+            result["status"]  = "not_available"
+            result["message"] = "Apply button not found on page (job unavailable or closed)"
             return result
 
         # Check if external ATS link
@@ -397,7 +410,8 @@ def auto_apply_to_job(
                     break
 
         if not modal:
-            result["message"] = "Modal did not open"
+            result["status"]  = "not_available"
+            result["message"] = "Apply modal did not open (unresponsive or closed)"
             return result
 
         # ── Check for Ineligibility / Location Restrictions ───────
@@ -465,6 +479,7 @@ def auto_apply_to_job(
         )
 
         if not submit_btn:
+            result["status"]  = "not_available"
             result["message"] = "Submit button not found in modal"
             _close_any_blocking_modal(page)
             return result

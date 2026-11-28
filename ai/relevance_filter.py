@@ -54,6 +54,16 @@ HIRING_SIGNAL_REGEX = re.compile(
     re.IGNORECASE,
 )
 
+# --kubernetes mode: the post must be hiring for an infra/platform role, not merely mention K8s
+# as a "nice to have" on e.g. a Java/Frontend/QA opening.
+K8S_ROLE_REGEX = re.compile(
+    r'\b(?:devops|dev\s*sec\s*ops|sre|site\s+reliability|platform\s+(?:engineer|engineering|team)|'
+    r'cloud\s+(?:engineer|ops|operations|infrastructure|native)|infrastructure\s+engineer|infra\s+engineer|'
+    r'(?:kubernetes|k8s|openshift)\s+(?:engineer|admin|administrator|specialist|developer|expert|consultant|lead)|'
+    r'mlops|systems?\s+engineer|release\s+engineer|reliability\s+engineer)\b',
+    re.IGNORECASE,
+)
+
 _KEYWORD_CACHE: tuple[tuple[str, ...], list[tuple[str, re.Pattern, str]]] | None = None
 _LEADERSHIP_CACHE: tuple[tuple[str, ...], re.Pattern | None] | None = None
 
@@ -177,6 +187,9 @@ def is_job_relevant(post_text: str) -> tuple[bool, str]:
 
     if not matched_keywords:
         return False, "No matching profile keywords found in post"
+
+    if Config.KUBERNETES_MODE and not K8S_ROLE_REGEX.search(normalized_text):
+        return False, "Mentions Kubernetes but not for a DevOps/SRE/Platform/Cloud/K8s role"
 
     # ── 2. Check Leadership / Excluded Title Mismatch ──────────
     if Config.MAX_TARGET_EXPERIENCE <= 4:

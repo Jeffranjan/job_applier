@@ -4,8 +4,24 @@
 !.env.example
 *.env
 profiles/*
+profiles/**
+!profiles/
 !profiles/_template/
 !profiles/_template/**
+
+# ─── Auth, Keys, Tokens & Certificates ───────────────────────
+*.pem
+*.key
+*.cert
+*.crt
+*.pfx
+*.p12
+id_rsa*
+id_ed25519*
+credentials*.json
+client_secret*.json
+service_account*.json
+*token*.json
 
 # ─── LinkedIn Session & Sensitive Auth ──────────────────────
 /session/
@@ -101,3 +117,17 @@ test-results/
 ehthumbs.db
 Thumbs.db
 desktop.ini
+
+# Naukri session cookies (per profile)
+naukri/session/*.json
+# Remote Radar CSV exports
+exports/
+
+# ─── Extra personal-data guards ──────────────────────────────
+# Optional screening answers (CTC, notice period...) for Naukri forms
+screening_qa.json
+# Any exported job lists / spreadsheets
+*.csv
+*.xlsx
+# Claude Code local settings
+.claude/settings.local.json

@@ -33,7 +33,7 @@ SPAM_WORDS = [
 BODY_PROMPT = """You are {name}, a {role} with {experience} of experience.
 {education_line}{value_prop_line}{track_line}Your core skills and competencies: {skills}
 
-A recruiter or hiring manager posted this opportunity on LinkedIn:
+A recruiter or hiring manager posted this opportunity on {source}:
 \"\"\"
 {post_text}
 \"\"\"
@@ -124,7 +124,7 @@ COMBINED_PROMPT = """You are {name}, a {role} with {experience} of experience.
 {education_line}{value_prop_line}{track_line}Your core skills and competencies: {skills}
 Target Company (if known): {company}
 
-A recruiter or hiring manager posted this opportunity on LinkedIn:
+A recruiter or hiring manager posted this opportunity on {source}:
 \"\"\"
 {post_text}
 \"\"\"
@@ -435,13 +435,16 @@ def _extract_grok_text(data: dict) -> str:
 
 
 def _call_grok(prompt: str, max_tokens: int = 600, temperature: float = 0.7, retries: int = 3) -> str | None:
-    """Call xAI Grok API (chat/completions) using Bearer Token authentication (GROK_API_KEY)."""
+    """Call Groq or xAI Grok API (chat/completions) using Bearer Token authentication (GROK_API_KEY)."""
     api_key = Config.GROK_API_KEY
     if not api_key:
         if not _GROK_STATE.circuit_open:
-            print("[Grok] GROK_API_KEY is not configured")
+            print("[Grok/Groq] GROK_API_KEY is not configured")
             _GROK_STATE.circuit_open = True
         return None
+
+    is_groq = api_key.startswith("gsk_")
+    label = "Groq" if is_groq else "xAI-Grok"
 
     url = f"{Config.GROK_BASE_URL}/chat/completions"
     headers = {
@@ -459,7 +462,7 @@ def _call_grok(prompt: str, max_tokens: int = 600, temperature: float = 0.7, ret
         url=url,
         headers=headers,
         payload=payload,
-        model_label=Config.GROK_MODEL,
+        model_label=f"{label}:{Config.GROK_MODEL}",
         extract_fn=_extract_grok_text,
         retries=retries,
     )
@@ -552,6 +555,12 @@ def _generate_text(prompt: str, max_tokens: int, temperature: float) -> tuple[st
     return None, primary
 
 
+def generate_text(prompt: str, max_tokens: int = 200, temperature: float = 0.3) -> str | None:
+    """Public wrapper: run a free-form prompt through the configured provider chain."""
+    text, _ = _generate_text(prompt, max_tokens=max_tokens, temperature=temperature)
+    return text.strip() if text else None
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # PUBLIC API
 # ─────────────────────────────────────────────────────────────────────────────
@@ -591,9 +600,15 @@ def _detect_profile_track(post_text: str = "") -> str:
 def _profile_prompt_context(post_text: str = "") -> dict[str, str]:
     edu = f"Education: {Config.YOUR_EDUCATION}\n" if Config.YOUR_EDUCATION else ""
     vp = f"Career Highlights: {Config.YOUR_VALUE_PROPOSITION}\n" if Config.YOUR_VALUE_PROPOSITION else ""
+    if Config.active_notice_period():
+        vp += (
+            f"Availability: {Config.active_notice_period()}. State this clearly in ONE short sentence in the "
+            "closing paragraph (e.g. \"I am an immediate joiner and can start right away.\"). "
+            "If the subject stays under 80 characters, you may end it with \"| Immediate Joiner\".\n"
+        )
 
     track_line = ""
-    if Config.PROFILE_NAME == "sakshi":
+    if Config.PROFILE_NAME in ("sakshi", "analyst", "business_analyst"):
         track = _detect_profile_track(post_text)
         if track == "data_analyst":
             track_line = (
@@ -618,7 +633,7 @@ def _profile_prompt_context(post_text: str = "") -> dict[str, str]:
     }
 
 
-def generate_email_body(post_text: str, company: str = "") -> str:
+def generate_email_body(post_text: str, company: str = "", source: str = "LinkedIn") -> str:
     """
     Generate a spam-safe, human-like email body using primary AI (and fallback AI).
     Falls back to clean profile template if all providers fail or flag spam.
@@ -630,6 +645,7 @@ def generate_email_body(post_text: str, company: str = "") -> str:
         experience=Config.YOUR_EXPERIENCE,
         skills=Config.YOUR_SKILLS or Config.YOUR_ROLE,
         post_text=post_text[:1200],
+        source=source or "a job board",
         spam_words=", ".join(SPAM_WORDS[:12]),
         **ctx,
     )
@@ -690,7 +706,7 @@ def generate_subject_line(post_text: str, company: str = "") -> str:
     return subject
 
 
-def generate_email_content(post_text: str, company: str = "") -> tuple[str, str]:
+def generate_email_content(post_text: str, company: str = "", source: str = "LinkedIn") -> tuple[str, str]:
     """
     Generate BOTH subject line and email body in a single LLM request.
     Tries primary provider first, then AI_FALLBACK_PROVIDER (e.g. Gemini), then DevOps templates.
@@ -704,6 +720,7 @@ def generate_email_content(post_text: str, company: str = "") -> tuple[str, str]
         skills=Config.YOUR_SKILLS or Config.YOUR_ROLE,
         company=company or "your team",
         post_text=post_text[:1200],
+        source=source or "a job board",
         spam_words=", ".join(SPAM_WORDS[:12]),
         **ctx,
     )
@@ -791,11 +808,11 @@ Please find my updated resume attached for review. I look forward to connecting 
 ]
 
 # ─────────────────────────────────────────────────────────
-# SAKSHI SPECIALIZED TEMPLATES: 2 Separate Tracks
+# BUSINESS & DATA ANALYST / OPERATIONS SPECIALIZED TEMPLATES
 # Track 1: Data Analyst & Business Analyst
 # Track 2: Key Account Manager & Customer Support / Operations
 # ─────────────────────────────────────────────────────────
-_SAKSHI_DA_BODIES = [
+_ANALYST_DA_BODIES = [
     """Hi there,
 
 I came across your post regarding the Data / Business Analyst opportunity and would like to express my strong interest.
@@ -812,19 +829,19 @@ Over the past 2 years, I have leveraged Python, SQL, Power BI, and Advanced Exce
 My single-page resume is attached, and I would be glad to connect for a brief conversation.""",
 ]
 
-_SAKSHI_KAM_BODIES = [
+_ANALYST_KAM_BODIES = [
     """Hi there,
 
 I came across your post regarding the Key Account Management / Client Operations opportunity and would like to express my strong interest.
 
-With 2+ years of cross-functional experience directing key seller account portfolios on Flipkart and Shopsy (Teleperformance) and managing enterprise client relationships (Splash India, Ttec), I have consistently driven measurable improvements in GMV growth, pricing optimization, Order Defect Rate (ODR) reduction, and SLA/CSAT excellence. I collaborate smoothly across Category, Finance, Supply Chain, and Support teams to eliminate operational bottlenecks and elevate customer satisfaction.
+With 2+ years of cross-functional experience directing key account portfolios across e-commerce marketplaces and managing enterprise client relationships, I have consistently driven measurable improvements in GMV growth, pricing optimization, Order Defect Rate (ODR) reduction, and SLA/CSAT excellence. I collaborate smoothly across Category, Finance, Supply Chain, and Support teams to eliminate operational bottlenecks and elevate customer satisfaction.
 
 Please find my updated resume attached for your review. I would love the chance to connect and discuss how I can contribute to your team's operational and growth goals.""",
     """Hello,
 
 Your hiring post caught my attention — the responsibilities outlined align closely with my 2+ years of experience across E-Commerce Key Account Management, Enterprise CRM, and Multi-Channel Customer Support.
 
-In my recent roles managing seller portfolios on Flipkart and Shopsy, I audited daily sales performance, accelerated GMV growth through targeted promotions and pricing optimization, and maintained strict SLA compliance while sustaining top-tier CSAT scores. I take strong ownership of account health, partner onboarding, and cross-departmental coordination.
+In my recent roles managing seller and client portfolios, I audited daily sales performance, accelerated GMV growth through targeted promotions and pricing optimization, and maintained strict SLA compliance while sustaining top-tier CSAT scores. I take strong ownership of account health, partner onboarding, and cross-departmental coordination.
 
 My resume is attached, and I look forward to the possibility of discussing how I can add value to your team.""",
 ]
@@ -866,20 +883,38 @@ def _clean_company_for_subject(company: str) -> str:
 
 def _fallback_email_body(post_text: str = "") -> str:
     """Pick a random spam-clean fallback template tailored to the active profile & post."""
-    if Config.PROFILE_NAME == "sakshi":
+    if Config.PROFILE_NAME in ("sakshi", "analyst", "business_analyst"):
         track = _detect_profile_track(post_text)
         if track == "account_manager":
-            return random.choice(_SAKSHI_KAM_BODIES)
-        return random.choice(_SAKSHI_DA_BODIES)
+            return random.choice(_ANALYST_KAM_BODIES)
+        return random.choice(_ANALYST_DA_BODIES)
 
     template = random.choice(_FALLBACK_BODIES)
     value_line = f"{Config.YOUR_VALUE_PROPOSITION.strip()} " if Config.YOUR_VALUE_PROPOSITION.strip() else ""
-    return template.format(
+    body = template.format(
         role=Config.YOUR_ROLE,
         experience=Config.YOUR_EXPERIENCE,
         top_skills=", ".join(_top_skills(8, post_text)),
         value_line=value_line,
     )
+    return body
+
+
+def ensure_availability_line(body: str) -> str:
+    """Append an availability sentence if YOUR_NOTICE_PERIOD is set and the body doesn't already say it."""
+    notice = (Config.active_notice_period() or "").strip()
+    if not notice or not body:
+        return body
+    low = body.lower()
+    already = ("immediate joiner", "join immediately", "start immediately", "start right away",
+               "immediately available", "available to join", "notice period", notice.lower())
+    if any(k in low for k in already):
+        return body
+    if "immediate" in notice.lower():
+        sentence = "I am an immediate joiner and can start right away."
+    else:
+        sentence = f"Availability: {notice}."
+    return body.rstrip() + "\n\n" + sentence
 
 
 def _short_role() -> str:
@@ -899,25 +934,26 @@ def _fallback_subject(company: str = "", post_text: str = "") -> str:
     clean_co = _clean_company_for_subject(company)
     short_role = _short_role()
 
-    if Config.PROFILE_NAME == "sakshi":
+    if Config.PROFILE_NAME in ("sakshi", "analyst", "business_analyst"):
+        cand_name = (Config.YOUR_NAME or "Candidate").strip()
         track = _detect_profile_track(post_text)
         if track == "account_manager":
             kam_subjects = [
-                "Application: Key Account Manager — Sakshi Puraviya (Flipkart/Shopsy Exp)",
-                "Application: Customer Success / Operations — Sakshi Puraviya",
-                "Key Account Manager Role — Sakshi Puraviya (Resume Attached)",
+                f"Application: Key Account Manager — {cand_name}",
+                f"Application: Customer Success / Operations — {cand_name}",
+                f"Key Account Manager Role — {cand_name} (Resume Attached)",
             ]
             if clean_co:
-                kam_subjects.append(f"Account Manager Role at {clean_co} — Sakshi Puraviya")
+                kam_subjects.append(f"Account Manager Role at {clean_co} — {cand_name}")
             return random.choice(kam_subjects)[:85]
         else:
             da_subjects = [
-                "Application: Data / Business Analyst — Sakshi Puraviya (SQL, Power BI)",
-                "Data Analyst Role — Sakshi Puraviya (Python, SQL, Power BI)",
-                "Application: Business Analyst — Sakshi Puraviya (B.Tech)",
+                f"Application: Data / Business Analyst — {cand_name} (SQL, Power BI)",
+                f"Data Analyst Role — {cand_name} (Python, SQL, Power BI)",
+                f"Application: Business Analyst — {cand_name}",
             ]
             if clean_co:
-                da_subjects.append(f"Data Analyst Role at {clean_co} — Sakshi Puraviya")
+                da_subjects.append(f"Data Analyst Role at {clean_co} — {cand_name}")
             return random.choice(da_subjects)[:85]
 
     skills_list = _top_skills(3, post_text)
@@ -1127,9 +1163,12 @@ def check_ollama_status() -> dict:
 
 
 def check_grok_status() -> dict:
-    """Check if xAI Grok API is configured and reachable."""
+    """Check if Groq or xAI Grok API is configured and reachable."""
     api_key = Config.GROK_API_KEY
     model_id = Config.GROK_MODEL
+    is_groq = api_key.startswith("gsk_")
+    label = "GroqCloud" if is_groq else "xAI Grok"
+
     if not api_key:
         return {
             "provider": "grok",
@@ -1137,7 +1176,7 @@ def check_grok_status() -> dict:
             "configured_model": model_id,
             "model_available": False,
             "available_models": [],
-            "note": "GROK_API_KEY is not set in .env",
+            "note": "GROK_API_KEY / GROQ_API_KEY is not set in .env",
         }
     try:
         url = f"{Config.GROK_BASE_URL}/models"
@@ -1155,7 +1194,7 @@ def check_grok_status() -> dict:
                 "configured_model": model_id,
                 "model_available": any(model_id in m for m in models) if models else True,
                 "available_models": models[:6],
-                "note": f"Connected to xAI Grok API ({len(models)} models available)",
+                "note": f"Connected to {label} API ({len(models)} models available)",
             }
         return {
             "provider": "grok",
@@ -1163,7 +1202,7 @@ def check_grok_status() -> dict:
             "configured_model": model_id,
             "model_available": False,
             "available_models": [],
-            "note": f"Grok API returned HTTP {resp.status_code}",
+            "note": f"{label} API returned HTTP {resp.status_code}",
         }
     except Exception as e:
         return {
@@ -1172,7 +1211,7 @@ def check_grok_status() -> dict:
             "configured_model": model_id,
             "model_available": False,
             "available_models": [],
-            "note": f"Cannot reach Grok API: {e}",
+            "note": f"Cannot reach {label} API: {e}",
         }
 
 

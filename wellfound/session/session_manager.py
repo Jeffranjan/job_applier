@@ -21,11 +21,39 @@ USER_AGENT = (
 )
 
 
-def get_authenticated_browser(email: str = "", password: str = "", headless: bool = True):
+def get_session_file(profile: str = "default") -> Path:
+    """Find the best matching cookie file for the active profile."""
+    prof = (profile or "default").strip().lower()
+    if prof not in ("default", ""):
+        # Check profile-specific session in wellfound/session/
+        p_file = SESSION_DIR / f"wf_cookies_{prof}.json"
+        if p_file.exists():
+            return p_file
+        # Check session/<profile>/wf_cookies.json
+        root_prof_file = SESSION_DIR.parent.parent / "session" / prof / "wf_cookies.json"
+        if root_prof_file.exists():
+            return root_prof_file
+    # Fallback to default wf_cookies.json
+    return SESSION_FILE
+
+
+def get_target_save_file(profile: str = "default") -> Path:
+    """Determine where to save newly acquired session cookies."""
+    prof = (profile or "default").strip().lower()
+    if prof not in ("default", ""):
+        return SESSION_DIR / f"wf_cookies_{prof}.json"
+    return SESSION_FILE
+
+
+def get_authenticated_browser(email: str = "", password: str = "", headless: bool = True, profile: str = "default"):
     """
     Launches browser and authenticates with Wellfound.
+    Supports profile-isolated session cookies (e.g. devops, analyst).
     Returns: (playwright, browser, context, page)
     """
+    session_file = get_session_file(profile)
+    save_file = get_target_save_file(profile)
+
     playwright = sync_playwright().start()
 
     browser = playwright.chromium.launch(
@@ -49,13 +77,13 @@ def get_authenticated_browser(email: str = "", password: str = "", headless: boo
     """)
 
     # 1. Try saved cookies
-    if SESSION_FILE.exists():
+    if session_file.exists():
         try:
-            cookies = json.loads(SESSION_FILE.read_text())
+            cookies = json.loads(session_file.read_text())
             context.add_cookies(cookies)
-            print(f"[Wellfound Session] Loaded {len(cookies)} saved cookies from {SESSION_FILE.name}")
+            print(f"[Wellfound Session] Loaded {len(cookies)} saved cookies from {session_file.name} (profile: {profile})")
         except Exception as e:
-            print(f"[Wellfound Session] ⚠️ Could not load cookies: {e}")
+            print(f"[Wellfound Session] ⚠️ Could not load cookies from {session_file.name}: {e}")
 
     page = context.new_page()
 
@@ -64,13 +92,13 @@ def get_authenticated_browser(email: str = "", password: str = "", headless: boo
         page.goto(JOBS_URL, wait_until="domcontentloaded", timeout=30000)
         time.sleep(2)
         if "login" not in page.url.lower():
-            print("[Wellfound Session] ✅ Authenticated via existing session!")
+            print(f"[Wellfound Session] ✅ Authenticated via existing session ({session_file.name})!")
             return playwright, browser, context, page
     except Exception as e:
         print(f"[Wellfound Session] ⚠️ Session check error: {e}")
 
     # 3. If not logged in and credentials provided, attempt automated login
-    print("[Wellfound Session] ⚠️ Not logged in or session expired.")
+    print(f"[Wellfound Session] ⚠️ Not logged in or session expired for profile '{profile}'.")
     if email and password:
         print(f"[Wellfound Session] Attempting login with {email}...")
         try:
@@ -84,16 +112,17 @@ def get_authenticated_browser(email: str = "", password: str = "", headless: boo
 
             if "login" not in page.url.lower():
                 cookies = context.cookies()
-                SESSION_FILE.parent.mkdir(parents=True, exist_ok=True)
-                SESSION_FILE.write_text(json.dumps(cookies, indent=2))
-                print(f"[Wellfound Session] ✅ Logged in and saved {len(cookies)} cookies to {SESSION_FILE.name}")
+                save_file.parent.mkdir(parents=True, exist_ok=True)
+                save_file.write_text(json.dumps(cookies, indent=2))
+                print(f"[Wellfound Session] ✅ Logged in and saved {len(cookies)} cookies to {save_file.name}")
                 return playwright, browser, context, page
         except Exception as err:
             print(f"[Wellfound Session] Automated login attempt error: {err}")
 
     # If headless is True and not logged in, warn user to run save_session.py
     if headless:
-        print("[Wellfound Session] ❌ Headless session not authenticated.")
-        print("[Wellfound Session] 💡 Tip: Run 'python wellfound/tools/save_session.py' in visible mode first.")
+        prof_flag = f" --profile {profile}" if profile != "default" else ""
+        print(f"[Wellfound Session] ❌ Headless session not authenticated for profile '{profile}'.")
+        print(f"[Wellfound Session] 💡 Tip: Run 'python wellfound/tools/save_session.py{prof_flag}' in visible mode first.")
 
     return playwright, browser, context, page

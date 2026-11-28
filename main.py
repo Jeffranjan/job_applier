@@ -11,6 +11,23 @@ import os
 import time
 from datetime import datetime
 
+# UTF-8 output so emoji logs don't crash when piped / redirected to a file (Windows cp1252)
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+if hasattr(sys.stderr, "reconfigure"):
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+
+try:
+    import pymongo  # noqa: F401  (fail fast with a helpful message instead of a traceback)
+except ModuleNotFoundError:
+    print("[SETUP ERROR] Project packages not found in this Python:")
+    print(f"   {sys.executable}")
+    print("Activate the virtual environment first, then re-run:")
+    print("   .venv\\Scripts\\activate          (Windows PowerShell)")
+    print("   source .venv/bin/activate        (Linux / macOS)")
+    print("Or run directly:  .venv\\Scripts\\python.exe main.py ...")
+    sys.exit(1)
+
 # ── Setup path ─────────────────────────────────────────────
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -73,7 +90,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--profile",
         type=str,
         default=None,
-        help="Profile folder under profiles/<name>/profile.env (e.g. --profile sakshi)",
+        help="Profile folder under profiles/<name>/profile.env (e.g. --profile devops)",
     )
     parser.add_argument(
         "--dry-run",
@@ -91,10 +108,39 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Run Wellfound job automator instead of LinkedIn",
     )
     parser.add_argument(
-        "--apply-only", "--unapplied",
+        "--naukri",
+        action="store_true",
+        help="Run Naukri.com automator (scrape -> auto-apply -> recruiter email) instead of LinkedIn",
+    )
+    parser.add_argument(
+        "--remote-radar", "--remote",
+        dest="remote_radar",
+        action="store_true",
+        help="Run Global Remote/Contract Radar (public job APIs -> CSV + cold email) instead of LinkedIn",
+    )
+    parser.add_argument(
+        "--open",
+        action="store_true",
+        help="Remote Radar: open every matched job link in your browser",
+    )
+    parser.add_argument(
+        "--title",
+        type=str,
+        default=None,
+        help="Remote Radar: job title must contain one of these words, comma-separated (e.g. devops)",
+    )
+    parser.add_argument(
+        "--sources",
+        type=str,
+        default=None,
+        help="Remote Radar: only these job boards, comma-separated (himalayas, remotive, jobicy, remoteok, "
+             "hn_hiring, weworkremotely, workingnomads, arbeitnow)",
+    )
+    parser.add_argument(
+        "--apply-only", "--unapplied", "--backlog-only",
         dest="apply_only",
         action="store_true",
-        help="Wellfound: apply directly to unapplied jobs in MongoDB (skips scraping)",
+        help="Wellfound/Naukri/Remote Radar: skip scraping and use jobs already in MongoDB",
     )
     parser.add_argument(
         "--status", "--stats",
@@ -127,6 +173,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--headed",
         action="store_true",
         help="Run browser visibly",
+    )
+    parser.add_argument(
+        "--kubernetes", "--k8s",
+        dest="kubernetes",
+        action="store_true",
+        help="Kubernetes roles only on LinkedIn, Naukri or Remote Radar (K8s search + strict K8s relevance filter)",
     )
     mode_group = parser.add_mutually_exclusive_group()
     mode_group.add_argument(
@@ -310,6 +362,14 @@ def run_pipeline(scrape_only: bool = False):
     else:
         pending_emails = db.get_pending_emails()
 
+    if Config.KUBERNETES_MODE and pending_emails:
+        before = len(pending_emails)
+        pending_emails = [
+            r for r in pending_emails
+            if is_job_relevant(r.get("post_text", ""))[0]
+        ]
+        print(f"[Pipeline] ☸️  Kubernetes filter: {len(pending_emails)}/{before} pending email(s) are Kubernetes roles")
+
     if not pending_emails:
         print("[Pipeline] ✅ No unsent pending emails to process.")
         db.close()
@@ -478,7 +538,21 @@ def run_pipeline(scrape_only: bool = False):
 if __name__ == "__main__":
     args = parse_args()
 
-    # Route to Wellfound pipeline if requested
+    platforms = [n for n, on in (("--naukri", args.naukri), ("--remote-radar", args.remote_radar),
+                                 ("--wellfound", args.wellfound)) if on]
+    if len(platforms) > 1:
+        print(f"[CLI ERROR] Pick one platform per run, got: {' '.join(platforms)}")
+        sys.exit(2)
+
+    # Route to other platforms if requested
+    if args.naukri:
+        from naukri.main import run_pipeline as run_naukri_pipeline
+        run_naukri_pipeline(args)
+        sys.exit(0)
+    if args.remote_radar:
+        from remote_radar.main import run_pipeline as run_remote_radar_pipeline
+        run_remote_radar_pipeline(args)
+        sys.exit(0)
     if args.wellfound or args.apply_only:
         from wellfound.main import run_pipeline as run_wellfound_pipeline
         run_wellfound_pipeline(args)
@@ -491,6 +565,20 @@ if __name__ == "__main__":
         print(f"\n{e}")
         sys.exit(1)
 
+    if args.status:
+        # LinkedIn stats only — never start a scrape/send run from --status
+        db = MongoHandler()
+        stats = db.get_stats()
+        pending = len(db.get_pending_emails())
+        db.close()
+        print(f"\n📊 LINKEDIN STATUS (profile: {Config.PROFILE_NAME} | DB: {Config.MONGO_DB})")
+        print(f"  Posts scraped      : {stats['total_posts_scraped']}")
+        print(f"  Emails extracted   : {stats['total_emails_extracted']}")
+        print(f"  Pending (sendable) : {pending}")
+        print(f"  Sent total / today : {stats['total_sent']} / {stats['sent_today']} (max {Config.MAX_EMAILS_PER_DAY}/day)")
+        print(f"  Replied / bounced  : {stats['replied']} / {stats['bounced']} (reply rate {stats['reply_rate']})")
+        sys.exit(0)
+
     if args.test_smtp:
         try:
             Config.validate()
@@ -501,6 +589,8 @@ if __name__ == "__main__":
         sys.exit(0 if ok else 1)
     if args.dry_run:
         Config.DRY_RUN = True
+    if args.kubernetes:
+        Config.enable_kubernetes_mode()
     if args.email_only:
         Config.SCRAPE_MODE = False
     elif args.scrape or args.scrape_only:

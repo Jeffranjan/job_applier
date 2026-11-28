@@ -8,29 +8,44 @@ It opens a real browser window so you can log in manually.
 Cookies are saved automatically — future runs are headless.
 
 Usage:
-    cd c:\\Users\\abhishek\\Documents\\linkedin_scrapper
-    python wellfound\\tools\\save_session.py
+    python wellfound/tools/save_session.py --profile <name>
 ────────────────────────────────────────────────────────
 """
 
 import sys
 import json
 import time
+import argparse
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 ROOT         = Path(__file__).resolve().parent.parent.parent
-SESSION_FILE = Path(__file__).resolve().parent.parent / "session" / "wf_cookies.json"
+SESSION_DIR  = Path(__file__).resolve().parent.parent / "session"
 LOGIN_URL    = "https://wellfound.com/login"
 JOBS_URL     = "https://wellfound.com/jobs"
 
 
+def parse_args():
+    parser = argparse.ArgumentParser(description="Save Wellfound manual login session cookies")
+    parser.add_argument(
+        "--profile",
+        type=str,
+        default="default",
+        help="Profile name (e.g. devops, analyst) to save isolated cookies for",
+    )
+    return parser.parse_args()
+
+
 def main():
+    args = parse_args()
+    prof = (args.profile or "default").strip().lower()
+    session_file = SESSION_DIR / (f"wf_cookies_{prof}.json" if prof not in ("default", "") else "wf_cookies.json")
+
     print("=" * 55)
-    print("  Wellfound — One-Time Session Saver")
+    print(f"  Wellfound — One-Time Session Saver (Profile: {prof})")
     print("=" * 55)
     print(f"\n  Cookies will be saved to:")
-    print(f"  {SESSION_FILE}\n")
+    print(f"  {session_file}\n")
     print("  Steps:")
     print("  1. A Chrome browser will open")
     print("  2. Log in to Wellfound manually")
@@ -85,10 +100,10 @@ def main():
 
         # Save cookies
         cookies = context.cookies()
-        SESSION_FILE.parent.mkdir(parents=True, exist_ok=True)
-        SESSION_FILE.write_text(json.dumps(cookies, indent=2))
+        session_file.parent.mkdir(parents=True, exist_ok=True)
+        session_file.write_text(json.dumps(cookies, indent=2))
 
-        print(f"\n  Saved {len(cookies)} cookies to: {SESSION_FILE.name}")
+        print(f"\n  Saved {len(cookies)} cookies to: {session_file.name}")
         print("\n  Test: Navigating to jobs page to verify session...")
         time.sleep(1)
         page.goto(JOBS_URL, wait_until="load", timeout=30000)

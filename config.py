@@ -52,6 +52,25 @@ class Config:
     YOUR_EDUCATION: str = ""
     YOUR_LOCATION: str = ""
     YOUR_VALUE_PROPOSITION: str = ""
+    YOUR_NOTICE_PERIOD: str = ""
+
+    # ─── SCREENING / JOB-FORM ANSWERS (Naukri & other apply forms) ───
+    YOUR_ALTERNATE_MOBILE: str = ""
+    YOUR_ALTERNATE_EMAIL: str = ""
+    CURRENT_CTC: str = ""
+    EXPECTED_CTC: str = ""
+    NOTICE_PERIOD: str = ""
+    HIGHEST_QUALIFICATION: str = ""
+    CURRENT_COMPANY: str = ""
+    GRADUATION_YEAR: str = ""
+    CURRENT_LOCATION: str = ""
+    OFFERS_IN_HAND: str = "0"
+    RELEVANT_EXPERIENCE: str = ""
+    HAS_PF: bool = True
+    WILLING_TO_RELOCATE: bool = True
+    OTHER_SKILL_YEARS: str = "1"
+
+    _ENV: dict = {}
     MAX_TARGET_EXPERIENCE: float = 3.0
     TARGET_ROLE_KEYWORDS: list[str] = []
     EXCLUDE_TITLE_KEYWORDS: list[str] = []
@@ -95,6 +114,11 @@ class Config:
     SCRAPE_MODE: bool = True
     DRY_RUN: bool = False
 
+    # ─── KUBERNETES-ONLY MODE (--kubernetes / --k8s) ────────
+    KUBERNETES_MODE: bool = False
+    KUBERNETES_SEARCH_QUERIES: list[str] = []
+    KUBERNETES_KEYWORDS: list[str] = []
+
     @classmethod
     def load(cls, profile: str | None = None):
         """Load configuration from root .env and optional profiles/<profile>/profile.env."""
@@ -113,6 +137,7 @@ class Config:
             profile_vals = {k: (v or "") for k, v in dotenv_values(profile_env_path).items()}
 
         env = {**root_vals, **profile_vals, **_INITIAL_SHELL_ENV}
+        cls._ENV = env
 
         def get(key: str, default: str = "") -> str:
             val = env.get(key)
@@ -149,6 +174,23 @@ class Config:
         cls.YOUR_EDUCATION = get_personal("YOUR_EDUCATION", "").strip()
         cls.YOUR_LOCATION = get_personal("YOUR_LOCATION", "").strip()
         cls.YOUR_VALUE_PROPOSITION = get_personal("YOUR_VALUE_PROPOSITION", "").strip()
+        cls.YOUR_NOTICE_PERIOD = get_personal("YOUR_NOTICE_PERIOD", "").strip()
+
+        # ─── SCREENING / JOB-FORM ANSWERS ───────────────────
+        cls.YOUR_ALTERNATE_MOBILE = get_personal("YOUR_ALTERNATE_MOBILE", "").strip()
+        cls.YOUR_ALTERNATE_EMAIL = get_personal("YOUR_ALTERNATE_EMAIL", "").strip()
+        cls.CURRENT_CTC = get_personal("CURRENT_CTC", "").strip()
+        cls.EXPECTED_CTC = get_personal("EXPECTED_CTC", "").strip()
+        cls.NOTICE_PERIOD = (get_personal("NOTICE_PERIOD", "") or cls.YOUR_NOTICE_PERIOD).strip()
+        cls.HIGHEST_QUALIFICATION = (get_personal("HIGHEST_QUALIFICATION", "") or cls.YOUR_EDUCATION).strip()
+        cls.GRADUATION_YEAR = get_personal("GRADUATION_YEAR", "").strip()
+        cls.CURRENT_COMPANY = get_personal("CURRENT_COMPANY", "").strip()
+        cls.CURRENT_LOCATION = (get_personal("CURRENT_LOCATION", "") or cls.YOUR_LOCATION).strip()
+        cls.OFFERS_IN_HAND = get_personal("OFFERS_IN_HAND", "0").strip() or "0"
+        cls.RELEVANT_EXPERIENCE = (get_personal("RELEVANT_EXPERIENCE", "") or cls.YOUR_EXPERIENCE).strip()
+        cls.HAS_PF = get_personal("HAS_PF", "true").strip().lower() in ("true", "1", "yes")
+        cls.WILLING_TO_RELOCATE = get_personal("WILLING_TO_RELOCATE", "true").strip().lower() in ("true", "1", "yes")
+        cls.OTHER_SKILL_YEARS = get_personal("OTHER_SKILL_YEARS", "1").strip() or "1"
         cls.MAX_TARGET_EXPERIENCE = float(get_personal("MAX_TARGET_EXPERIENCE", "3") or "3")
 
         raw_keywords = get_personal(
@@ -194,9 +236,18 @@ class Config:
         cls.GEMINI_API_KEY = (get("GEMINI_API_KEY") or get("GOOGLE_API_KEY") or "").strip()
         cls.GEMINI_MODEL = get("GEMINI_MODEL", "gemini-2.5-flash").strip()
 
-        cls.GROK_API_KEY = (get("GROK_API_KEY") or get("XAI_API_KEY") or "").strip()
-        cls.GROK_MODEL = get("GROK_MODEL", "grok-2-latest").strip()
-        cls.GROK_BASE_URL = get("GROK_BASE_URL", "https://api.x.ai/v1").rstrip("/")
+        raw_grok_key = (get("GROK_API_KEY") or get("GROQ_API_KEY") or get("XAI_API_KEY") or "").strip()
+        cls.GROK_API_KEY = raw_grok_key
+        if raw_grok_key.startswith("gsk_"):
+            cls.GROK_BASE_URL = get("GROK_BASE_URL", "https://api.groq.com/openai/v1").rstrip("/")
+            if "api.x.ai" in cls.GROK_BASE_URL:
+                cls.GROK_BASE_URL = "https://api.groq.com/openai/v1"
+            cls.GROK_MODEL = get("GROK_MODEL", "openai/gpt-oss-120b").strip()
+            if cls.GROK_MODEL.startswith("grok-"):
+                cls.GROK_MODEL = "openai/gpt-oss-120b"
+        else:
+            cls.GROK_BASE_URL = get("GROK_BASE_URL", "https://api.x.ai/v1").rstrip("/")
+            cls.GROK_MODEL = get("GROK_MODEL", "grok-2-latest").strip()
 
         cls.OLLAMA_BASE_URL = get("OLLAMA_BASE_URL", "http://localhost:11434").strip()
         cls.OLLAMA_MODEL = get("OLLAMA_MODEL", "gemma").strip()
@@ -233,6 +284,141 @@ class Config:
         # ─── PIPELINE MODE ──────────────────────────────────
         cls.SCRAPE_MODE = get("SCRAPE_MODE", "true").lower() == "true"
         cls.DRY_RUN = get("DRY_RUN", "false").lower() == "true"
+
+        # ─── KUBERNETES-ONLY MODE ───────────────────────────
+        raw_k8s_queries = get_personal(
+            "KUBERNETES_SEARCH_QUERIES",
+            # Exact role titles + hiring intent + a contact channel (email/resume) = high-precision posts
+            'hiring "Kubernetes Engineer" email,hiring "Kubernetes Administrator" email,'
+            'hiring "Kubernetes Admin" "share your resume",hiring "DevOps Engineer" "Kubernetes" email,'
+            'hiring "SRE" "Kubernetes" email,hiring "Platform Engineer" "Kubernetes" email,'
+            'hiring "Cloud Engineer" "Kubernetes" email,hiring "OpenShift Administrator" email,'
+            'hiring "EKS" "Kubernetes" "send resume",hiring "AKS" "Kubernetes" email,'
+            'hiring "GKE" "Kubernetes" email,hiring "Kubernetes" "Helm" "Terraform" email,'
+            # Immediate-joiner demand (fast-moving openings)
+            '"immediate joiner" "Kubernetes" hiring,"immediate joiners" "DevOps" "Kubernetes",'
+            '"immediate joining" "Kubernetes" email,"Kubernetes" "notice period" hiring email,'
+            # Hashtag discovery (filtered strictly afterwards by role + K8s keywords)
+            '#kubernetes #hiring,#k8s #hiring,#cka #hiring,#openshift #hiring,#cloudnative #hiring',
+        )
+        cls.KUBERNETES_SEARCH_QUERIES = [q.strip() for q in raw_k8s_queries.split(",") if q.strip()]
+        raw_k8s_keywords = get_personal(
+            "KUBERNETES_KEYWORDS",
+            "kubernetes,k8s,k3s,kubectl,eks,aks,gke,openshift,rancher,"
+            "helm chart,helm charts,cka,ckad,cks,istio,argocd,argo cd,kustomize",
+        )
+        cls.KUBERNETES_KEYWORDS = [
+            kw.strip().rstrip(".,;").lower() for kw in raw_k8s_keywords.split(",") if kw.strip().rstrip(".,;")
+        ]
+        cls.KUBERNETES_MODE = False
+
+    @classmethod
+    def enable_kubernetes_mode(cls):
+        """Restrict scraping queries and relevance keywords to Kubernetes roles only."""
+        cls.KUBERNETES_MODE = True
+        if cls.KUBERNETES_SEARCH_QUERIES:
+            cls.LINKEDIN_SEARCH_QUERIES = list(cls.KUBERNETES_SEARCH_QUERIES)
+            cls.LINKEDIN_HASHTAGS = cls.LINKEDIN_SEARCH_QUERIES
+        if cls.KUBERNETES_KEYWORDS:
+            cls.TARGET_ROLE_KEYWORDS = list(cls.KUBERNETES_KEYWORDS)
+
+    @classmethod
+    def setting(cls, key: str, default: str = "") -> str:
+        """Read any raw setting (root .env < profile.env < shell env) for the active profile."""
+        val = cls._ENV.get(key)
+        return default if val is None or str(val).strip() == "" else str(val).strip()
+
+    @classmethod
+    def screening_profile(cls) -> dict:
+        """
+        Candidate facts used to answer job-application screening forms (Naukri etc.).
+        Built only from the active profile — never from hardcoded personal defaults.
+        """
+        import re as _re
+
+        def _num(text: str, default: str = "") -> str:
+            m = _re.search(r"\d+(?:\.\d+)?", text or "")
+            return m.group(0) if m else default
+
+        notice = cls.NOTICE_PERIOD or ""
+        n_low = notice.lower()
+        if _num(notice):
+            days = float(_num(notice)) * (30 if "month" in n_low else 1)
+            notice_days = str(int(days))
+        elif "immediate" in n_low:
+            notice_days = "0"
+        else:
+            notice_days = ""
+        immediate = notice_days == "0"
+
+        name_parts = cls.YOUR_NAME.split()
+        skills_list = [s.strip() for s in _re.split(r",|\(|\)", cls.YOUR_SKILLS) if s.strip()]
+        # Role words (e.g. "DevOps", "Cloud", "Platform", "MLOps") count as core skills too,
+        # plus optional CORE_SKILLS for anything not literally in YOUR_SKILLS.
+        generic = {"engineer", "engineering", "developer", "specialist", "and", "the", "of", "with", "senior", "junior"}
+        role_words = [w for w in _re.split(r"[^A-Za-z0-9+#.]+", cls.YOUR_ROLE) if len(w) >= 2 and w.lower() not in generic]
+        extra = [s.strip() for s in cls.setting("CORE_SKILLS", "").split(",") if s.strip()]
+        skills_list = list(dict.fromkeys(skills_list + role_words + extra))
+        return {
+            "name": cls.YOUR_NAME,
+            "first_name": name_parts[0] if name_parts else "",
+            "last_name": name_parts[-1] if len(name_parts) > 1 else "",
+            "email": cls.SMTP_EMAIL,
+            "alternate_email": cls.YOUR_ALTERNATE_EMAIL,
+            "mobile": cls.YOUR_MOBILE,
+            "phone": cls.YOUR_MOBILE,
+            "mobile_10": _re.sub(r"\D", "", cls.YOUR_MOBILE)[-10:],
+            "alternate_mobile": cls.YOUR_ALTERNATE_MOBILE,
+            "alternate_phone": cls.YOUR_ALTERNATE_MOBILE,
+            "role": cls.YOUR_ROLE,
+            "skills": cls.YOUR_SKILLS,
+            "skills_list": skills_list,
+            "value_proposition": cls.YOUR_VALUE_PROPOSITION,
+            "exp": cls.YOUR_EXPERIENCE,
+            "experience": cls.YOUR_EXPERIENCE,
+            "exp_years": _num(cls.YOUR_EXPERIENCE, "0"),
+            "relevant_exp": cls.RELEVANT_EXPERIENCE,
+            "relevant_exp_years": _num(cls.RELEVANT_EXPERIENCE, _num(cls.YOUR_EXPERIENCE, "0")),
+            "other_skill_years": cls.OTHER_SKILL_YEARS,
+            "linkedin": cls.YOUR_LINKEDIN,
+            "github": cls.YOUR_GITHUB,
+            "portfolio": cls.YOUR_PORTFOLIO,
+            "current_ctc": cls.CURRENT_CTC,
+            "current_ctc_num": _num(cls.CURRENT_CTC),
+            "expected_ctc": cls.EXPECTED_CTC,
+            "expected_ctc_num": _num(cls.EXPECTED_CTC),
+            "notice_period": notice,
+            "notice_days": notice_days,
+            "immediate_joiner": immediate,
+            "highest_qualification": cls.HIGHEST_QUALIFICATION,
+            "current_company": cls.CURRENT_COMPANY,
+            "graduation_year": cls.GRADUATION_YEAR,
+            "current_location": cls.CURRENT_LOCATION,
+            "location": cls.CURRENT_LOCATION,
+            "offers_in_hand": cls.OFFERS_IN_HAND,
+            "has_pf": cls.HAS_PF,
+            "willing_to_relocate": cls.WILLING_TO_RELOCATE,
+        }
+
+    @classmethod
+    def missing_screening_fields(cls) -> list[str]:
+        """Screening facts that must be set before auto-applying on job portals."""
+        required = {
+            "YOUR_NAME": cls.YOUR_NAME if cls.YOUR_NAME != "Candidate" else "",
+            "YOUR_MOBILE": cls.YOUR_MOBILE,
+            "SMTP_EMAIL": cls.SMTP_EMAIL,
+            "CURRENT_CTC": cls.CURRENT_CTC,
+            "EXPECTED_CTC": cls.EXPECTED_CTC,
+            "NOTICE_PERIOD": cls.NOTICE_PERIOD,
+            "HIGHEST_QUALIFICATION": cls.HIGHEST_QUALIFICATION,
+            "CURRENT_LOCATION": cls.CURRENT_LOCATION,
+        }
+        return [k for k, v in required.items() if not str(v or "").strip()]
+
+    @classmethod
+    def active_notice_period(cls) -> str:
+        """Availability text (e.g. 'Immediate joiner') — only used when --kubernetes is passed."""
+        return cls.YOUR_NOTICE_PERIOD if cls.KUBERNETES_MODE else ""
 
     @classmethod
     def get_session_dir(cls) -> str:
@@ -297,6 +483,8 @@ class Config:
             mode_label = "🟡 EMAIL-ONLY MODE (MongoDB Backlog)"
         print(f"  Active Profile   : {cls.PROFILE_NAME}")
         print(f"  Pipeline Mode    : {mode_label}")
+        if cls.KUBERNETES_MODE:
+            print("  Role Focus       : ☸️  KUBERNETES ONLY (--kubernetes)")
         print(f"  Scrape Days      : {cls.LINKEDIN_SCRAPE_DAYS}")
         print(f"  Search Queries   : {len(cls.LINKEDIN_HASHTAGS)} configured")
         print(f"  AI Provider      : {cls.AI_PROVIDER}")

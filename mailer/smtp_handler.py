@@ -36,6 +36,8 @@ def build_signature() -> str:
     ]
 
     # Optional fields — only added if set in profile/env
+    if Config.active_notice_period():
+        lines.append(f"Availability: {Config.active_notice_period()}")
     if Config.YOUR_LOCATION:
         lines.append(f"Location: {Config.YOUR_LOCATION}")
     if Config.YOUR_LINKEDIN:
@@ -63,6 +65,10 @@ def attach_signature(body: str) -> str:
 
     # Also strip if AI wrote a "--" separator already
     body = re.split(r'\n--(?:\n|$)', body)[0].rstrip()
+
+    # Guarantee availability (e.g. "Immediate joiner") is stated once, for AI and fallback bodies alike
+    from ai.llm_handler import ensure_availability_line
+    body = ensure_availability_line(body)
 
     return body + "\n" + build_signature()
 

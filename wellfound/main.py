@@ -13,7 +13,7 @@ Features & CLI Modes:
   --dry-run      Preview application notes and screening without submitting
   --no-email     Skip recruiter email extraction & SMTP cold emailing
   --all-roles    Apply to all unapplied jobs (bypass keyword filters)
-  --profile P    Load candidate profile from profiles/<P>/profile.env (e.g. --profile sidharth)
+  --profile P    Load candidate profile from profiles/<P>/profile.env (e.g. --profile devops)
   --headed       Show visible browser window (default uses HEADLESS from .env)
 
 Examples:
@@ -21,7 +21,7 @@ Examples:
   python wellfound/main.py --apply-only --limit 20
   python wellfound/main.py --apply-only --dry-run
   python wellfound/main.py --status
-  python wellfound/main.py --profile sidharth --apply-only
+  python wellfound/main.py --profile devops --apply-only
 ─────────────────────────────────────────────────────────────────
 """
 
@@ -106,13 +106,22 @@ def print_scrape_only_banner():
 
 def is_job_relevant(job: dict) -> tuple[bool, str]:
     """
-    Filter job by keyword relevance and experience range.
+    Filter job by keyword relevance, experience range, and remote preference.
     Returns (is_relevant, reason).
     """
     text = (
         (job.get("title") or "") + " " +
-        (job.get("description") or "")
+        (job.get("description") or "") + " " +
+        (job.get("location") or "")
     ).lower()
+
+    # Remote enforcement when profile targets remote roles
+    if Config.LOCATION_SLUG.lower() in ("remote", "worldwide_remote"):
+        is_remote = bool(job.get("remote", False)) or any(
+            w in text for w in ["remote", "work from home", "wfh", "anywhere", "distributed", "telecommute", "virtual"]
+        )
+        if not is_remote:
+            return False, "Not flagged as remote"
 
     # Keyword check
     matched = [kw for kw in Config.TARGET_ROLE_KEYWORDS if kw.lower() in text]
@@ -153,8 +162,13 @@ def print_status_report(cooldown_days: int = 30):
     from collections import Counter
     applied_breakdown = Counter(d.get("status", "unknown") for d in db.applied.find({}, {"status": 1}))
 
-    print(f"\n  📦 Total Scraped Jobs in DB : {stats['total_jobs_scraped']}")
-    print(f"  📋 Total History Records     : {stats['total_applied']}")
+    print(f"\n  👤 Candidate Profile         : '{Config.PROFILE_NAME}' ({Config.YOUR_NAME} | {Config.YOUR_ROLE})")
+    print(f"  🗄️ Target Database           : {Config.MONGO_DB}")
+    print(f"  📄 Resume Path               : {Config.RESUME_PATH}")
+    print(f"  🎯 Target Role Slugs         : {', '.join(Config.ROLE_SLUGS[:4])} ({len(Config.ROLE_SLUGS)} total)")
+    print(f"  ──────────────────────────────────────────")
+    print(f"  📦 Total Scraped Jobs in DB  : {stats['total_jobs_scraped']}")
+    print(f"  📋 Total History Records      : {stats['total_applied']}")
     for st, count in sorted(applied_breakdown.items()):
         print(f"     • {st:<18}: {count}")
     print(f"  ──────────────────────────────────────────")
@@ -239,6 +253,11 @@ Examples:
         help="Skip extracting recruiter emails and sending SMTP cold emails",
     )
     parser.add_argument(
+        "--retry-failed",
+        action="store_true",
+        help="Re-attempt jobs previously marked as failed (otherwise failed jobs are skipped)",
+    )
+    parser.add_argument(
         "--all-roles", "--no-filter",
         action="store_true",
         help="Apply to all unapplied jobs without filtering by target keywords",
@@ -259,7 +278,7 @@ Examples:
         "--profile",
         type=str,
         default=None,
-        help="Profile name (e.g. sidharth) to load from profiles/<name>/profile.env",
+        help="Profile name (e.g. devops) to load from profiles/<name>/profile.env",
     )
     return parser.parse_args(argv)
 
@@ -286,6 +305,7 @@ def run_pipeline(args=None):
     dry_run = getattr(args, "dry_run", False)
     no_email = getattr(args, "no_email", False)
     all_roles = getattr(args, "all_roles", False)
+    retry_failed = getattr(args, "retry_failed", False)
 
     # Scrape mode resolution: CLI flags take precedence over .env
     if apply_only:
@@ -348,7 +368,7 @@ def run_pipeline(args=None):
     if scrape_mode:
         print_step(1, "SCRAPE WELLFOUND JOB LISTINGS")
         playwright, browser, context, page = get_authenticated_browser(
-            Config.EMAIL, Config.PASSWORD, headless
+            Config.EMAIL, Config.PASSWORD, headless, profile=Config.PROFILE_NAME
         )
         try:
             all_jobs = scrape_wellfound_jobs(
@@ -374,7 +394,7 @@ def run_pipeline(args=None):
     elif apply_only:
         print_step(1, "LOAD UNAPPLIED JOBS FROM MONGODB (SCRAPING SKIPPED)")
         print("\n[Pipeline] ⚡ --apply-only active: Skipping web scrape")
-        all_unapplied = db.get_jobs_not_applied(cooldown_days)
+        all_unapplied = db.get_jobs_not_applied(cooldown_days, include_failed=retry_failed)
         print(f"[Pipeline] 📂 Found {len(all_unapplied)} unapplied jobs in MongoDB backlog")
         all_jobs = all_unapplied
     else:
@@ -404,12 +424,30 @@ def run_pipeline(args=None):
         print(f"[Filter] 🎯 {len(relevant)} jobs match your profile keywords ({skipped} skipped)")
 
     # Check already-applied status for clarity
-    applied_cutoff = datetime.now(timezone.utc) - timedelta(days=cooldown_days)
+    applied_cutoff_aware = datetime.now(timezone.utc) - timedelta(days=cooldown_days)
+    applied_cutoff_naive = datetime.utcnow() - timedelta(days=cooldown_days)
+
+    terminal_statuses = [
+        "applied",
+        "already_applied",
+        "external_ats",
+        "closed",
+        "ineligible",
+        "not_available",
+        "unavailable",
+    ]
+    if not retry_failed:
+        terminal_statuses.append("failed")
+
     already_applied_ids = set(
         d["job_id"] for d in db.applied.find(
             {
-                "status": {"$in": ["applied", "already_applied", "external_ats", "closed", "ineligible"]},
-                "applied_at": {"$gte": applied_cutoff}
+                "status": {"$in": terminal_statuses},
+                "$or": [
+                    {"applied_at": {"$gte": applied_cutoff_naive}},
+                    {"applied_at": {"$gte": applied_cutoff_aware}},
+                    {"applied_at": {"$exists": False}},
+                ],
             },
             {"job_id": 1}
         )
@@ -426,15 +464,15 @@ def run_pipeline(args=None):
         if apply_only:
             pending = [j for j in relevant if j.get("job_id") not in already_applied_ids][:max_applies]
         else:
-            jobs_to_apply = db.get_jobs_not_applied(cooldown_days)
+            jobs_to_apply = db.get_jobs_not_applied(cooldown_days, include_failed=retry_failed)
             pending = [j for j in jobs_to_apply if j.get("job_id") in relevant_ids][:max_applies]
 
         if pending:
             print(f"[Apply] 📋 {len(pending)} jobs queued for application (out of {pending_new} remaining unapplied)")
             playwright2, browser2, context2, page2 = get_authenticated_browser(
-                Config.EMAIL, Config.PASSWORD, headless
+                Config.EMAIL, Config.PASSWORD, headless, profile=Config.PROFILE_NAME
             )
-            applied_count, external_count, ineligible_count, failed_count = 0, 0, 0, 0
+            applied_count, external_count, ineligible_count, not_avail_count, failed_count = 0, 0, 0, 0, 0
             try:
                 for i, job in enumerate(pending, 1):
                     try:
@@ -465,6 +503,9 @@ def run_pipeline(args=None):
                         elif st == "ineligible":
                             print(f"[Apply] 🚫 Ineligible — {result['message'][:80]}")
                             ineligible_count += 1
+                        elif st == "not_available":
+                            print(f"[Apply] ⚠️  Not Available — {result['message'][:80]}")
+                            not_avail_count += 1
                         elif st == "already_applied":
                             print(f"[Apply] ⏭️  Already applied — skipping")
                         elif st == "closed":
@@ -489,7 +530,7 @@ def run_pipeline(args=None):
                 browser2.close()
                 playwright2.stop()
 
-            print(f"\n[Apply] 🏁 Applications Finished: Applied: {applied_count} | External ATS: {external_count} | Ineligible: {ineligible_count}")
+            print(f"\n[Apply] 🏁 Applications Finished: Applied: {applied_count} | External ATS: {external_count} | Ineligible: {ineligible_count} | Not Available: {not_avail_count} | Failed: {failed_count}")
         else:
             print("[Apply] ✅ All relevant jobs already applied or on cooldown!")
     elif not auto_apply_enabled:
@@ -580,8 +621,9 @@ def _print_summary(start_time, all_jobs, apply_results, emails_sent_list,
                    sent_count, db):
     elapsed = datetime.now() - start_time
     stats   = db.stats()
-    applied_ok  = sum(1 for r in apply_results if r.get("status") in ("applied", "dry_run"))
-    external    = sum(1 for r in apply_results if r.get("status") == "external_ats")
+    applied_ok    = sum(1 for r in apply_results if r.get("status") in ("applied", "dry_run"))
+    external      = sum(1 for r in apply_results if r.get("status") == "external_ats")
+    not_available = sum(1 for r in apply_results if r.get("status") in ("not_available", "closed", "ineligible"))
 
     print(f"""
 {'=' * 55}
@@ -590,6 +632,7 @@ def _print_summary(start_time, all_jobs, apply_results, emails_sent_list,
   Jobs In Backlog  : {len(all_jobs)}
   Native Applied   : {applied_ok}
   External ATS     : {external}
+  Not Available    : {not_available}
   Emails Sent      : {sent_count}
   Time Elapsed     : {str(elapsed).split('.')[0]}
 ─────────────────────────────────────

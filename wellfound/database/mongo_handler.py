@@ -45,14 +45,43 @@ class WellfoundMongoHandler:
             print(f"[WF MongoDB] save_job error: {e}")
             return False
 
-    def get_jobs_not_applied(self, cooldown_days: int = 30) -> list[dict]:
-        """Return jobs not yet successfully applied to, closed, or ineligible."""
-        cutoff = datetime.now(timezone.utc) - timedelta(days=cooldown_days)
+    TERMINAL_STATUSES = [
+        "applied",
+        "already_applied",
+        "external_ats",
+        "closed",
+        "ineligible",
+        "not_available",
+        "unavailable",
+        "failed",
+    ]
+
+    def get_jobs_not_applied(self, cooldown_days: int = 30, include_failed: bool = False) -> list[dict]:
+        """Return jobs not yet successfully applied to, closed, ineligible, or unavailable."""
+        cutoff_aware = datetime.now(timezone.utc) - timedelta(days=cooldown_days)
+        cutoff_naive = datetime.utcnow() - timedelta(days=cooldown_days)
+
+        excluded_statuses = [
+            "applied",
+            "already_applied",
+            "external_ats",
+            "closed",
+            "ineligible",
+            "not_available",
+            "unavailable",
+        ]
+        if not include_failed:
+            excluded_statuses.append("failed")
+
         applied_ids = set(
             d["job_id"] for d in self.applied.find(
                 {
-                    "status": {"$in": ["applied", "already_applied", "external_ats", "closed", "ineligible"]},
-                    "applied_at": {"$gte": cutoff}
+                    "status": {"$in": excluded_statuses},
+                    "$or": [
+                        {"applied_at": {"$gte": cutoff_naive}},
+                        {"applied_at": {"$gte": cutoff_aware}},
+                        {"applied_at": {"$exists": False}},
+                    ],
                 },
                 {"job_id": 1}
             )

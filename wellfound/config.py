@@ -77,23 +77,38 @@ class WellfoundConfig:
     SMTP_EMAIL   = os.getenv("SMTP_EMAIL", "")
     SMTP_PASSWORD= os.getenv("SMTP_PASSWORD", "")
 
+    # ── Candidate Profile & Identity ─────────────────────────────
+    PROFILE_NAME: str = "default"
     YOUR_NAME      = os.getenv("YOUR_NAME", "Candidate")
     YOUR_ROLE      = os.getenv("YOUR_ROLE", "AI/ML Engineer")
     YOUR_SKILLS    = os.getenv("YOUR_SKILLS", "Python, ML, Deep Learning")
     YOUR_EXPERIENCE= os.getenv("YOUR_EXPERIENCE", "2.5+ years")
+    YOUR_EDUCATION = os.getenv("YOUR_EDUCATION", "")
+    YOUR_LOCATION  = os.getenv("YOUR_LOCATION", "")
+    YOUR_VALUE_PROPOSITION = os.getenv("YOUR_VALUE_PROPOSITION", "")
     YOUR_MOBILE    = os.getenv("YOUR_MOBILE", "")
     YOUR_LINKEDIN  = os.getenv("YOUR_LINKEDIN", "")
     YOUR_GITHUB    = os.getenv("YOUR_GITHUB", "")
-    RESUME_PATH    = os.getenv("RESUME_PATH", "assets/Abhishek_Kumar.pdf")
+    YOUR_PORTFOLIO = os.getenv("YOUR_PORTFOLIO", "")
+    RESUME_PATH    = os.getenv("RESUME_PATH", "assets/resume.pdf")
 
     # ── AI Providers (Bedrock / Gemini / Grok / Ollama) ──────────
     AI_PROVIDER     = os.getenv("AI_PROVIDER", "bedrock").strip().lower()
     AI_FALLBACK_PROVIDER = os.getenv("AI_FALLBACK_PROVIDER", "gemini").strip().lower()
     GEMINI_API_KEY  = os.getenv("GEMINI_API_KEY", "")
     GEMINI_MODEL    = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
-    GROK_API_KEY    = os.getenv("GROK_API_KEY", "") or os.getenv("XAI_API_KEY", "")
-    GROK_MODEL      = os.getenv("GROK_MODEL", "grok-2-latest")
-    GROK_BASE_URL   = os.getenv("GROK_BASE_URL", "https://api.x.ai/v1").rstrip("/")
+    _raw_grok_key   = (os.getenv("GROK_API_KEY", "") or os.getenv("GROQ_API_KEY", "") or os.getenv("XAI_API_KEY", "")).strip()
+    GROK_API_KEY    = _raw_grok_key
+    if _raw_grok_key.startswith("gsk_"):
+        GROK_BASE_URL = os.getenv("GROK_BASE_URL", "https://api.groq.com/openai/v1").rstrip("/")
+        if "api.x.ai" in GROK_BASE_URL:
+            GROK_BASE_URL = "https://api.groq.com/openai/v1"
+        GROK_MODEL    = os.getenv("GROK_MODEL", "openai/gpt-oss-120b").strip()
+        if GROK_MODEL.startswith("grok-"):
+            GROK_MODEL = "openai/gpt-oss-120b"
+    else:
+        GROK_MODEL      = os.getenv("GROK_MODEL", "grok-2-latest").strip()
+        GROK_BASE_URL   = os.getenv("GROK_BASE_URL", "https://api.x.ai/v1").rstrip("/")
     OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
     OLLAMA_MODEL    = os.getenv("OLLAMA_MODEL", "gemma3:12b")
 
@@ -121,12 +136,15 @@ class WellfoundConfig:
         """Optionally load candidate profile overrides from profiles/<name>/profile.env."""
         if not profile_name or profile_name.strip() in ("", "default"):
             return
-        prof_file = _ROOT / "profiles" / profile_name.strip() / "profile.env"
+        prof_name = profile_name.strip().lower()
+        prof_file = _ROOT / "profiles" / prof_name / "profile.env"
         if not prof_file.is_file():
             print(f"[Config] ⚠️  Profile '{profile_name}' not found at {prof_file}")
             return
         from dotenv import dotenv_values
         vals = dotenv_values(prof_file)
+
+        cls.PROFILE_NAME = prof_name
         if vals.get("YOUR_NAME"):
             cls.YOUR_NAME = str(vals["YOUR_NAME"]).strip()
         if vals.get("YOUR_ROLE"):
@@ -135,12 +153,20 @@ class WellfoundConfig:
             cls.YOUR_SKILLS = str(vals["YOUR_SKILLS"]).strip()
         if vals.get("YOUR_EXPERIENCE"):
             cls.YOUR_EXPERIENCE = str(vals["YOUR_EXPERIENCE"]).strip()
+        if vals.get("YOUR_EDUCATION"):
+            cls.YOUR_EDUCATION = str(vals["YOUR_EDUCATION"]).strip()
+        if vals.get("YOUR_LOCATION"):
+            cls.YOUR_LOCATION = str(vals["YOUR_LOCATION"]).strip()
+        if vals.get("YOUR_VALUE_PROPOSITION"):
+            cls.YOUR_VALUE_PROPOSITION = str(vals["YOUR_VALUE_PROPOSITION"]).strip()
         if vals.get("YOUR_MOBILE"):
             cls.YOUR_MOBILE = str(vals["YOUR_MOBILE"]).strip()
         if vals.get("YOUR_LINKEDIN"):
             cls.YOUR_LINKEDIN = str(vals["YOUR_LINKEDIN"]).strip()
         if vals.get("YOUR_GITHUB"):
             cls.YOUR_GITHUB = str(vals["YOUR_GITHUB"]).strip()
+        if vals.get("YOUR_PORTFOLIO"):
+            cls.YOUR_PORTFOLIO = str(vals["YOUR_PORTFOLIO"]).strip()
         if vals.get("RESUME_PATH"):
             cls.RESUME_PATH = str(vals["RESUME_PATH"]).strip()
         if vals.get("SMTP_EMAIL"):
@@ -154,7 +180,45 @@ class WellfoundConfig:
                 cls.MAX_TARGET_EXPERIENCE = float(vals["MAX_TARGET_EXPERIENCE"])
             except ValueError:
                 pass
-        print(f"[Config] 👤 Loaded candidate profile: '{profile_name}' ({cls.YOUR_NAME} | {cls.YOUR_ROLE})")
+
+        # Wellfound-specific overrides
+        if vals.get("WELLFOUND_EMAIL"):
+            cls.EMAIL = str(vals["WELLFOUND_EMAIL"]).strip()
+        if vals.get("WELLFOUND_PASSWORD"):
+            cls.PASSWORD = str(vals["WELLFOUND_PASSWORD"]).strip()
+        if vals.get("WELLFOUND_ROLE_SLUGS"):
+            cls.ROLE_SLUGS = [x.strip() for x in str(vals["WELLFOUND_ROLE_SLUGS"]).split(",") if x.strip()]
+        if vals.get("WELLFOUND_LOCATION"):
+            cls.LOCATION_SLUG = str(vals["WELLFOUND_LOCATION"]).strip()
+        if vals.get("MONGO_DB"):
+            cls.MONGO_DB = str(vals["MONGO_DB"]).strip()
+        if vals.get("WF_JOBS_COLLECTION"):
+            cls.WF_JOBS_COLLECTION = str(vals["WF_JOBS_COLLECTION"]).strip()
+        if vals.get("WF_APPLIED_COLLECTION"):
+            cls.WF_APPLIED_COLLECTION = str(vals["WF_APPLIED_COLLECTION"]).strip()
+        if vals.get("WF_EMAILS_COLLECTION"):
+            cls.WF_EMAILS_COLLECTION = str(vals["WF_EMAILS_COLLECTION"]).strip()
+        if vals.get("WF_SENT_COLLECTION"):
+            cls.WF_SENT_COLLECTION = str(vals["WF_SENT_COLLECTION"]).strip()
+        if vals.get("WF_MAX_APPLIES_PER_DAY"):
+            try:
+                cls.MAX_APPLIES_PER_DAY = int(vals["WF_MAX_APPLIES_PER_DAY"])
+            except ValueError:
+                pass
+        if vals.get("WF_APPLY_NOTE_MAX_WORDS"):
+            try:
+                cls.APPLY_NOTE_MAX_WORDS = int(vals["WF_APPLY_NOTE_MAX_WORDS"])
+            except ValueError:
+                pass
+        if vals.get("WF_DELAY_BETWEEN_ACTIONS"):
+            try:
+                cls.DELAY_BETWEEN_ACTIONS = int(vals["WF_DELAY_BETWEEN_ACTIONS"])
+            except ValueError:
+                pass
+
+        print(f"[Config] 👤 Loaded candidate profile: '{cls.PROFILE_NAME}' ({cls.YOUR_NAME} | {cls.YOUR_ROLE})")
+        print(f"[Config] 🎯 Wellfound roles ({len(cls.ROLE_SLUGS)}): {', '.join(cls.ROLE_SLUGS[:4])}...")
+        print(f"[Config] 🗄️ Database: {cls.MONGO_DB} | Resume: {cls.RESUME_PATH}")
 
     @classmethod
     def display(cls, apply_only: bool = False, scrape_only: bool = False, limit: int | None = None, dry_run: bool = False):
@@ -174,6 +238,7 @@ class WellfoundConfig:
         print(f"  Pipeline Mode    : {mode}")
         if dry_run:
             print(f"  Dry Run Mode     : 🧪 YES (Simulate applications without submitting)")
+        print(f"  Profile          : {cls.PROFILE_NAME}")
         print(f"  Candidate        : {cls.YOUR_NAME} ({cls.YOUR_ROLE})")
         print(f"  Role Slugs       : {cls.ROLE_SLUGS[:3]}... ({len(cls.ROLE_SLUGS)} total)")
         print(f"  Location         : {cls.LOCATION_SLUG}")
@@ -181,7 +246,9 @@ class WellfoundConfig:
         print(f"  Max Applies/Run  : {max_app}")
         print(f"  Apply Cooldown   : {cls.APPLY_COOLDOWN_DAYS} days")
         print(f"  Target Max Exp   : <= {cls.MAX_TARGET_EXPERIENCE} years")
+        print(f"  Database         : {cls.MONGO_DB}")
         print(f"  MongoDB URI      : {cls.MONGO_URI}")
+        print(f"  Resume           : {cls.RESUME_PATH}")
         print("=" * 55)
 
     @classmethod
