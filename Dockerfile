@@ -1,26 +1,36 @@
 # syntax=docker/dockerfile:1.7
 #
 # Job Applier — production image
-# Base: official Playwright image (Chromium + all system deps + Xvfb) pinned to the SAME
-# version as requirements.txt, so browser binaries always match the Python package.
+# Base: official Playwright image (Chromium + all system deps + Xvfb). Its version MUST equal
+# the playwright pin in requirements.txt (the single source of truth): CI/CD reads it from there
+# and passes --build-arg PLAYWRIGHT_VERSION, so Dependabot bumps rebuild on the right base.
 #
 # Build:  docker build -t job-applier .
+#         docker build --build-arg PLAYWRIGHT_VERSION=$(grep -oP '^playwright==\K.*' requirements.txt) -t job-applier .
 # Run:    docker compose run --rm app --naukri --profile sidharth --dry-run   (see compose.yaml)
 
-ARG PLAYWRIGHT_VERSION=1.65.0
+ARG PLAYWRIGHT_VERSION=1.65.2
 
 # ── Stage 1: build an isolated virtualenv with pinned deps ─────────────────────
 FROM mcr.microsoft.com/playwright/python:v${PLAYWRIGHT_VERSION}-noble AS builder
 
+ARG PLAYWRIGHT_VERSION
 ENV PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     VIRTUAL_ENV=/opt/venv
 
 # The base image has no ensurepip (python3-venv), so create the venv without pip and
 # install into it with the image's own pip (pip >= 22.3 supports --python).
+# Then fail fast if the pinned playwright doesn't match the base image's browsers.
 COPY requirements.txt /tmp/requirements.txt
 RUN python3 -m venv --without-pip "$VIRTUAL_ENV" \
- && pip --python "$VIRTUAL_ENV/bin/python" install -r /tmp/requirements.txt
+ && pip --python "$VIRTUAL_ENV/bin/python" install -r /tmp/requirements.txt \
+ && installed="$("$VIRTUAL_ENV/bin/python" -c 'from importlib.metadata import version; print(version("playwright"))')" \
+ && if [ "$installed" != "$PLAYWRIGHT_VERSION" ]; then \
+      echo "ERROR: requirements.txt pins playwright==$installed but the base image is v$PLAYWRIGHT_VERSION." >&2; \
+      echo "       Rebuild with --build-arg PLAYWRIGHT_VERSION=$installed (or update the Dockerfile default)." >&2; \
+      exit 1; \
+    fi
 
 
 # ── Stage 2: runtime ───────────────────────────────────────────────────────────
@@ -36,7 +46,9 @@ LABEL org.opencontainers.image.title="job-applier" \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.revision="${REVISION}" \
       org.opencontainers.image.created="${CREATED}" \
-      org.opencontainers.image.licenses="MIT"
+      org.opencontainers.image.licenses="MIT" \
+      org.opencontainers.image.authors="Sidharth Shukla" \
+      org.opencontainers.image.vendor="Sidharth Shukla"
 
 ENV VIRTUAL_ENV=/opt/venv \
     PATH="/opt/venv/bin:$PATH" \

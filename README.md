@@ -747,7 +747,7 @@ ruff check .
 pytest
 ```
 
-> `playwright` in `requirements.txt` and `PLAYWRIGHT_VERSION` in the `Dockerfile` must always match. Bump them together.
+> `playwright` in `requirements.txt` is the single source of truth for the Docker base image: CI/CD passes it as `--build-arg PLAYWRIGHT_VERSION`, so Dependabot bumps just work. For local builds keep the Dockerfile default `ARG PLAYWRIGHT_VERSION` in sync. If it lags, the build stops with a clear message.
 
 ---
 
@@ -769,6 +769,11 @@ pytest
 
 ---
 
-## 📄 License
+## 📄 License & Ownership
 
-This project is licensed under the [MIT License](LICENSE).
+**Copyright © 2026 Sidharth Shukla** ([@sidharthhhh](https://github.com/sidharthhhh)). Licensed under the [MIT License](LICENSE).
+
+Built and maintained by Sidharth Shukla: the multi-platform automator (LinkedIn, Wellfound, Naukri, Remote Radar), Kubernetes mode, profile-driven screening, the Docker production image and the CI/CD pipeline.
+The original LinkedIn automator is © 2026 Abhishek Kumar and is used under the MIT License.
+
+You may use, modify and distribute this software. Any copy must keep the copyright notice above and the `LICENSE` file.
