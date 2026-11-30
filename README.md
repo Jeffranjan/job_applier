@@ -747,7 +747,7 @@ ruff check .
 pytest
 ```
 
-> `playwright` in `requirements.txt` and `PLAYWRIGHT_VERSION` in the `Dockerfile` must always match. Bump them together.
+> `playwright` in `requirements.txt` is the single source of truth for the Docker base image: CI/CD passes it as `--build-arg PLAYWRIGHT_VERSION`, so Dependabot bumps just work. For local builds keep the Dockerfile default `ARG PLAYWRIGHT_VERSION` in sync. If it lags, the build stops with a clear message.
 
 ---
 
