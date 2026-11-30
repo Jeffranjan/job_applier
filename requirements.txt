@@ -1,6 +1,5 @@
 # Runtime dependencies — pinned for reproducible builds (Dependabot keeps them updated).
-# playwright is the single source of truth for the Docker base image version: CI passes it as
-# --build-arg PLAYWRIGHT_VERSION. Keep the Dockerfile default ARG in sync for local builds.
+# playwright MUST match the Docker base image tag (mcr.microsoft.com/playwright/python:v<version>-noble).
 playwright==1.65.2
 pymongo==4.20.2
 python-dotenv==1.2.4
