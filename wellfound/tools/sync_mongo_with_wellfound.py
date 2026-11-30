@@ -70,7 +70,7 @@ for doc in mongo_applied:
         col.delete_one({"_id": doc["_id"]})
         removed_count += 1
 
-print(f"\n[Sync] 🏁 Complete:")
+print("\n[Sync] 🏁 Complete:")
 print(f"   ✅ Kept {kept_count} genuinely applied jobs in MongoDB.")
 print(f"   🧹 Removed {removed_count} false positives from MongoDB for retry.")
 print(f"   📊 Current applied count in MongoDB: {col.count_documents({'status': 'applied'})}")

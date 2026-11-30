@@ -38,9 +38,7 @@ from scraper.linkedin_scraper import run_scraper
 from scraper.email_extractor import extract_emails_from_posts
 from ai.llm_handler import (
     check_llm_status,
-    generate_email_body,
     generate_email_content,
-    generate_subject_line,
 )
 from ai.relevance_filter import is_job_relevant
 from mailer.email_verifier import verify_email, is_personal_email

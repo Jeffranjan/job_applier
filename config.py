@@ -434,7 +434,19 @@ class Config:
 
     @classmethod
     def get_chrome_profile_dir(cls) -> str:
+        """
+        Persistent browser profile for LinkedIn. LINKEDIN_CHROME_PROFILE_DIR overrides the base
+        (used in Docker so Linux Chromium never writes into the host's Windows Chrome profile).
+        """
+        override = os.environ.get("LINKEDIN_CHROME_PROFILE_DIR", "").strip()
+        if override:
+            return os.path.join(override, cls.PROFILE_NAME or "default")
         return os.path.join(cls.get_session_dir(), "chrome_profile")
+
+    @staticmethod
+    def is_non_interactive() -> bool:
+        """True in Docker/CI/cron: never wait for a manual browser login or keyboard input."""
+        return os.environ.get("NON_INTERACTIVE", "").strip().lower() in ("1", "true", "yes")
 
     @classmethod
     def get_linkedin_date_filter(cls) -> str:

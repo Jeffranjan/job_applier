@@ -166,19 +166,19 @@ def print_status_report(cooldown_days: int = 30):
     print(f"  🗄️ Target Database           : {Config.MONGO_DB}")
     print(f"  📄 Resume Path               : {Config.RESUME_PATH}")
     print(f"  🎯 Target Role Slugs         : {', '.join(Config.ROLE_SLUGS[:4])} ({len(Config.ROLE_SLUGS)} total)")
-    print(f"  ──────────────────────────────────────────")
+    print("  ──────────────────────────────────────────")
     print(f"  📦 Total Scraped Jobs in DB  : {stats['total_jobs_scraped']}")
     print(f"  📋 Total History Records      : {stats['total_applied']}")
     for st, count in sorted(applied_breakdown.items()):
         print(f"     • {st:<18}: {count}")
-    print(f"  ──────────────────────────────────────────")
+    print("  ──────────────────────────────────────────")
     print(f"  ⚡ Unapplied Jobs in Backlog : {len(unapplied)}")
     print(f"  🎯 Matching Profile Keywords : {len(relevant)}")
     print(f"  📧 Recruiter Emails Stored   : {stats['total_emails_found']}")
     print(f"  📤 Cold Emails Sent          : {stats['total_emails_sent']}")
 
     if relevant:
-        print(f"\n  🔍 Next 5 Relevant Unapplied Jobs Ready to Apply:")
+        print("\n  🔍 Next 5 Relevant Unapplied Jobs Ready to Apply:")
         for idx, j in enumerate(relevant[:5], 1):
             title = j.get("title", "Unknown")
             comp = j.get("company", "Unknown")
@@ -342,7 +342,7 @@ def run_pipeline(args=None):
         if llm.get("running"):
             print(f"[Init] ✅ Primary AI ({llm.get('provider', 'active')}) is ready")
         elif llm.get("fallback", {}).get("running"):
-            print(f"[Init] ↪ Primary AI unavailable — Fallback AI is ready")
+            print("[Init] ↪ Primary AI unavailable — Fallback AI is ready")
         else:
             print("[Init] ℹ️ AI provider offline or using local/direct templates")
     except Exception as e:
@@ -507,7 +507,7 @@ def run_pipeline(args=None):
                             print(f"[Apply] ⚠️  Not Available — {result['message'][:80]}")
                             not_avail_count += 1
                         elif st == "already_applied":
-                            print(f"[Apply] ⏭️  Already applied — skipping")
+                            print("[Apply] ⏭️  Already applied — skipping")
                         elif st == "closed":
                             print(f"[Apply] 🔒 Job Closed — {result['message']}")
                         elif st == "dry_run":

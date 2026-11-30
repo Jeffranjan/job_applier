@@ -12,7 +12,6 @@ Usage:
 ────────────────────────────────────────────────────────
 """
 
-import sys
 import json
 import time
 import argparse
@@ -44,7 +43,7 @@ def main():
     print("=" * 55)
     print(f"  Wellfound — One-Time Session Saver (Profile: {prof})")
     print("=" * 55)
-    print(f"\n  Cookies will be saved to:")
+    print("\n  Cookies will be saved to:")
     print(f"  {session_file}\n")
     print("  Steps:")
     print("  1. A Chrome browser will open")

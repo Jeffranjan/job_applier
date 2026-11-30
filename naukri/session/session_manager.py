@@ -3,6 +3,7 @@ naukri/session/session_manager.py
 Manages Playwright browser sessions and cookie persistence for Naukri.com.
 """
 
+import os
 import sys
 import json
 from pathlib import Path
@@ -13,7 +14,8 @@ if hasattr(sys.stdout, "reconfigure"):
 if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
-SESSION_DIR = Path(__file__).resolve().parent
+# NAUKRI_SESSION_DIR lets Docker keep cookies on a mounted volume (default: this folder)
+SESSION_DIR = Path(os.environ.get("NAUKRI_SESSION_DIR") or Path(__file__).resolve().parent)
 SESSION_FILE = SESSION_DIR / "naukri_cookies.json"  # default profile
 
 
