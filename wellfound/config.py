@@ -237,7 +237,7 @@ class WellfoundConfig:
         print("=" * 55)
         print(f"  Pipeline Mode    : {mode}")
         if dry_run:
-            print(f"  Dry Run Mode     : 🧪 YES (Simulate applications without submitting)")
+            print("  Dry Run Mode     : 🧪 YES (Simulate applications without submitting)")
         print(f"  Profile          : {cls.PROFILE_NAME}")
         print(f"  Candidate        : {cls.YOUR_NAME} ({cls.YOUR_ROLE})")
         print(f"  Role Slugs       : {cls.ROLE_SLUGS[:3]}... ({len(cls.ROLE_SLUGS)} total)")

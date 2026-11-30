@@ -1,0 +1,2 @@
+# False positive: README comment naming key prefixes ("gsk_..." / "xai-..."), not a real key
+6b1c88828c9aeef9ca491f9f04cb21b7085e9dbe:README.md:generic-api-key:284

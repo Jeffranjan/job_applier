@@ -1,0 +1,57 @@
+# Keep the build context small and NEVER bake personal data or secrets into the image.
+# Secrets, profiles, resumes and sessions are mounted at runtime (see compose.yaml).
+
+# ── Secrets & personal data ───────────────────────────────
+.env
+.env.*
+!.env.example
+*.env
+profiles/*
+!profiles/_template/
+assets/*
+!assets/README.txt
+!assets/.gitkeep
+session/
+**/session/*.json
+*cookies*.json
+screening_qa.json
+exports/
+*.csv
+*.xlsx
+*.pdf
+*.doc
+*.docx
+*.png
+*.jpg
+*.jpeg
+
+# ── VCS, CI, editor, OS ───────────────────────────────────
+.git/
+.github/
+.gitignore
+.dockerignore
+.vscode/
+.idea/
+.claude/
+**/.DS_Store
+**/Thumbs.db
+
+# ── Python build artefacts & local envs ───────────────────
+.venv/
+venv/
+**/__pycache__/
+**/*.py[cod]
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+
+# ── Not needed at runtime ─────────────────────────────────
+tests/
+scratch/
+**/debug_output/
+*.log
+Dockerfile
+compose*.yaml
+docker-compose*.yml
+requirements-dev.txt
+README.md

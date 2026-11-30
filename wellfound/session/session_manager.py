@@ -5,11 +5,13 @@ Handles cookie saving/loading and authentication.
 """
 
 import json
+import os
 import time
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 
-SESSION_DIR = Path(__file__).resolve().parent
+# WELLFOUND_SESSION_DIR lets Docker keep cookies on a mounted volume (default: this folder)
+SESSION_DIR = Path(os.environ.get("WELLFOUND_SESSION_DIR") or Path(__file__).resolve().parent)
 SESSION_FILE = SESSION_DIR / "wf_cookies.json"
 LOGIN_URL = "https://wellfound.com/login"
 JOBS_URL = "https://wellfound.com/jobs"

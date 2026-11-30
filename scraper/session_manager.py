@@ -297,7 +297,7 @@ def manual_login(page: Page, context: BrowserContext):
         # Check if any tab reached LinkedIn feed/home/network
         feed_page = next((p for p in context.pages if not p.is_closed() and _is_on_feed(p.url or "")), None)
         if feed_page is not None:
-            print(f"\n[Session] ✅ Login detected!")
+            print("\n[Session] ✅ Login detected!")
             _human_pause(1, 2)
             save_cookies(context)
             print("[Session] ✅ Session saved — future runs are fully automatic!")
@@ -402,6 +402,14 @@ def get_authenticated_browser():
                 os.remove(cookie_file)
             except OSError:
                 pass
+
+        if Config.is_non_interactive():
+            raise RuntimeError(
+                "LinkedIn session expired and NON_INTERACTIVE=true (Docker/cron) — cannot log in here. "
+                "On your PC run:  python tools/export_cookies.py"
+                + (f" --profile {Config.PROFILE_NAME}" if Config.PROFILE_NAME != "default" else "")
+                + "  then re-run the container (session/ is mounted)."
+            )
 
         # Ensure visible window for manual login
         if Config.HEADLESS:

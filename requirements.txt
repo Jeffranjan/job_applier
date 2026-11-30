@@ -1,5 +1,7 @@
-playwright
-pymongo
-python-dotenv
-requests
-dnspython
+# Runtime dependencies — pinned for reproducible builds (Dependabot keeps them updated).
+# playwright MUST match the Docker base image tag (mcr.microsoft.com/playwright/python:v<version>-noble).
+playwright==1.65.0
+pymongo==4.19.0
+python-dotenv==1.2.4
+requests==2.34.2
+dnspython==2.9.2

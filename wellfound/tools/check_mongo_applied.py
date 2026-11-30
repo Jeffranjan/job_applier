@@ -2,7 +2,6 @@
 Diagnostic script to check the contents of wf_applied_jobs in MongoDB.
 """
 from pymongo import MongoClient
-from datetime import datetime, timedelta
 
 client = MongoClient("mongodb://localhost:27017")
 db = client["linkedin_scraper"]

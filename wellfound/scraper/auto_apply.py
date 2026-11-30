@@ -486,7 +486,7 @@ def auto_apply_to_job(
 
         # Check if submit button is still disabled
         if submit_btn.get_attribute("disabled") is not None:
-            print(f"[WF Apply] ⚠️  Submit button remained disabled after filling form")
+            print("[WF Apply] ⚠️  Submit button remained disabled after filling form")
             result["status"]  = "ineligible"
             result["message"] = "Ineligible or unfilled custom constraint"
             _close_any_blocking_modal(page)

@@ -95,7 +95,7 @@ def run():
         body_text = page.evaluate("() => document.body.innerText")
         txt_file = DEBUG_DIR / "page_text.txt"
         txt_file.write_text(body_text, encoding="utf-8")
-        print(f"\n[Debug] Page text preview (first 1000 chars):")
+        print("\n[Debug] Page text preview (first 1000 chars):")
         print(body_text[:1000])
         print(f"\n[Debug] Full text saved: {txt_file}")
         print(f"[Debug] Final URL: {page.url}")
