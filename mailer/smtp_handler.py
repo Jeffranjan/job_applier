@@ -110,13 +110,31 @@ def _text_to_html(plain_text: str) -> str:
 # SMTP HANDLER
 # ─────────────────────────────────────────────────────────────────────────────
 class SMTPHandler:
-    def __init__(self):
+    def __init__(self, source: str = "", extra_dbs: list[str] | None = None):
+        """
+        source:    label stored in the send ledger (e.g. "linkedin", "naukri").
+        extra_dbs: other MongoDB databases whose send history must also be respected
+                   (e.g. Wellfound's DB when it differs from the profile DB).
+        """
         self.smtp_host  = Config.SMTP_HOST
         self.smtp_port  = Config.SMTP_PORT
         self.email      = Config.SMTP_EMAIL
         self.password   = Config.SMTP_PASSWORD
         self.resume_path = Config.RESUME_PATH
+        self.source = source
         self._sent_count = 0
+        self._sent_this_run: set[str] = set()
+
+        # Global duplicate guard: never email an address that any platform/profile already emailed
+        self.registry = None
+        self._registry_error = ""
+        try:
+            from mailer.sent_registry import SentRegistry, registry_db_names
+            self.registry = SentRegistry(Config.MONGO_URI, registry_db_names(Config.MONGO_DB, *(extra_dbs or [])))
+            print(f"[Mailer] 🛡️  Duplicate guard active — {len(self.registry)} address(es) already emailed will be skipped")
+        except Exception as e:
+            self._registry_error = str(e)
+            print(f"[Mailer] ❌ Duplicate guard unavailable ({e}) — sending is blocked to avoid repeat emails")
         self._resume_bytes: bytes | None = None
         self._resume_name = os.path.basename(self.resume_path)
         if os.path.exists(self.resume_path):
@@ -213,6 +231,17 @@ class SMTPHandler:
             "error":             None,
         }
 
+        # Duplicate guard (fail closed: if history can't be checked, don't send)
+        norm = (to_email or "").strip().lower()
+        if self.registry is None:
+            result["error"] = f"Duplicate guard unavailable: {self._registry_error}"
+            return result
+        if norm in self._sent_this_run or self.registry.already_sent(norm):
+            result["status"] = "skipped_duplicate"
+            result["error"] = "Already emailed earlier — skipped (never sent twice)"
+            print(f"[Mailer] ⏭️  Skipped {to_email} — already emailed earlier")
+            return result
+
         # Daily limit guard
         if self._sent_count >= Config.MAX_EMAILS_PER_DAY:
             result["error"] = f"Daily limit reached ({Config.MAX_EMAILS_PER_DAY})"
@@ -229,6 +258,11 @@ class SMTPHandler:
 
             self._sent_count += 1
             result["status"] = "sent"
+            self._sent_this_run.add(norm)
+            try:
+                self.registry.record(norm, subject=subject, source=self.source)
+            except Exception as rec_err:
+                print(f"[Mailer] ⚠️  Sent, but could not write send ledger: {rec_err}")
             print(f"[Mailer] Sent to {to_email} ({self._sent_count}/{Config.MAX_EMAILS_PER_DAY})")
 
         except smtplib.SMTPRecipientsRefused:
@@ -295,13 +329,14 @@ class SMTPHandler:
             if err_msg.startswith("Daily limit") or err_msg.startswith("SMTP auth failed"):
                 break
 
-            # Human-like delay before next email
-            if i < total:
+            # Human-like delay before next email (no need to wait after a skipped duplicate)
+            if i < total and result["status"] != "skipped_duplicate":
                 self._human_send_delay()
 
-        sent   = sum(1 for r in results if r["status"] == "sent")
-        failed = sum(1 for r in results if r["status"] == "failed")
-        print(f"\n[Mailer] Done — {sent} sent, {failed} failed")
+        sent    = sum(1 for r in results if r["status"] == "sent")
+        failed  = sum(1 for r in results if r["status"] == "failed")
+        skipped = sum(1 for r in results if r["status"] == "skipped_duplicate")
+        print(f"\n[Mailer] Done — {sent} sent, {failed} failed, {skipped} skipped (already emailed)")
         return results
 
     # ─────────────────────────────────────────────────────────

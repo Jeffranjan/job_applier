@@ -279,6 +279,15 @@ def run_pipeline(args=None):
     verified = []
     if Config.SEND_EMAILS:
         pending = db.get_pending_emails(Config.EMAIL_COOLDOWN_DAYS)
+        # Never email an address already emailed by ANY platform/profile
+        if pending:
+            from mailer.sent_registry import SentRegistry
+            _registry = SentRegistry(BaseConfig.MONGO_URI, [BaseConfig.MONGO_DB])
+            _repaired = _registry.mark_extracted_as_sent()
+            pending, _dups = _registry.filter_unsent(pending)
+            _registry.close()
+            if _dups or _repaired:
+                print(f"[Email] 🛡️  Skipped {_dups} already-emailed address(es) (marked {_repaired} stale record(s) as sent)")
         if only_sources:
             pending = [r for r in pending if _norm_source(r.get("source", "")) in only_sources]
         # Only email recruiters whose job still passes the DevOps/Cloud (or --k8s) filter
@@ -312,7 +321,7 @@ def run_pipeline(args=None):
     elif verified and not dry_run:
         from ai.llm_handler import generate_email_content
         from mailer.smtp_handler import SMTPHandler
-        mailer = SMTPHandler()
+        mailer = SMTPHandler(source="remote_radar")
 
         for i, rec in enumerate(verified, 1):
             em = rec["email"]
@@ -325,6 +334,9 @@ def run_pipeline(args=None):
             print(f"[Mailer] [{i}/{len(verified)}] Generating {src} pitch for {em}...")
             subject, body = generate_email_content(ctx, comp, source=src)
             res = mailer.send_email(em, subject, body)
+            if res.get("status") == "skipped_duplicate":
+                db.emails.update_one({"email": em}, {"$set": {"status": "sent"}})
+                continue
             if res.get("status") == "sent":
                 db.log_sent_email(em, subject, comp, source=src)
                 sent_count += 1

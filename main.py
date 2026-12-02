@@ -368,6 +368,17 @@ def run_pipeline(scrape_only: bool = False):
         ]
         print(f"[Pipeline] ☸️  Kubernetes filter: {len(pending_emails)}/{before} pending email(s) are Kubernetes roles")
 
+    # Never email an address that was already emailed by ANY platform/profile (before spending AI calls)
+    if pending_emails:
+        from mailer.sent_registry import SentRegistry
+        registry = SentRegistry(Config.MONGO_URI, [Config.MONGO_DB])
+        repaired = registry.mark_extracted_as_sent()
+        pending_emails, dup_count = registry.filter_unsent(pending_emails)
+        registry.close()
+        if dup_count or repaired:
+            print(f"[Pipeline] 🛡️  Skipped {dup_count} already-emailed address(es) "
+                  f"(marked {repaired} stale record(s) as sent)")
+
     if not pending_emails:
         print("[Pipeline] ✅ No unsent pending emails to process.")
         db.close()
@@ -463,7 +474,11 @@ def run_pipeline(scrape_only: bool = False):
     else:
         print_step(7, "SEND EMAILS VIA SMTP")
 
-        mailer = SMTPHandler()
+        mailer = SMTPHandler(source="linkedin")
+        if mailer.registry is None:
+            print("[Pipeline] ❌ Duplicate guard unavailable (MongoDB) — not sending to avoid repeat emails.")
+            db.close()
+            return
 
         # Test connection first
         if not mailer.test_connection():
@@ -483,6 +498,9 @@ def run_pipeline(scrape_only: bool = False):
                     post_url=result.get("post_url", ""),
                     company=result.get("company", ""),
                 )
+            elif result["status"] == "skipped_duplicate":
+                # Only the saved lead — never touch sent_emails (would overwrite e.g. "replied")
+                db.emails.update_one({"email": result["email"].lower().strip()}, {"$set": {"status": "sent"}})
             elif result["status"] == "failed":
                 if result.get("permanent_failure"):
                     db.update_email_status(result["email"], "bounced")

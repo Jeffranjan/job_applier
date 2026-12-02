@@ -291,6 +291,10 @@ def run_pipeline(args=None):
     # Load profile overrides if provided
     if getattr(args, "profile", None):
         Config.load_profile(args.profile)
+    # The shared mailer / AI writer read the root Config (sender, signature, pitch, Mongo URI):
+    # load the SAME profile there, otherwise emails would go out with the default .env identity.
+    from config import Config as BaseConfig
+    BaseConfig.load(getattr(args, "profile", None))
 
     cooldown_days = args.cooldown if getattr(args, "cooldown", None) is not None else Config.APPLY_COOLDOWN_DAYS
     max_applies = args.limit if getattr(args, "limit", None) is not None else Config.MAX_APPLIES_PER_DAY
@@ -564,8 +568,20 @@ def run_pipeline(args=None):
     print_step(5, "VERIFY RECIPIENT EMAILS (DNS & MX RECORDS)")
     pending_emails = db.get_pending_emails(Config.EMAIL_COOLDOWN_DAYS)
 
+    # Never email an address already emailed by ANY platform/profile (checks every relevant DB)
+    if pending_emails:
+        from config import Config as BaseConfig
+        from mailer.sent_registry import SentRegistry
+        registry = SentRegistry(BaseConfig.MONGO_URI, [BaseConfig.MONGO_DB, Config.MONGO_DB])
+        repaired = registry.mark_extracted_as_sent()
+        pending_emails, dup_count = registry.filter_unsent(pending_emails)
+        registry.close()
+        if dup_count or repaired:
+            print(f"[Pipeline] 🛡️  Skipped {dup_count} already-emailed address(es) "
+                  f"(marked {repaired} stale record(s) as sent)")
+
     if not pending_emails:
-        print(f"[Pipeline] ✅ No new emails to send (all on {Config.EMAIL_COOLDOWN_DAYS}-day cooldown)")
+        print("[Pipeline] ✅ No new emails to send (every saved recruiter was already emailed)")
         _print_summary(start_time, all_jobs, apply_results, [], 0, db)
         db.close()
         return
@@ -586,7 +602,10 @@ def run_pipeline(args=None):
     print_step(6, f"GENERATE EMAILS WITH AI ({Config.OLLAMA_MODEL.upper()})")
     to_send    = verified[:Config.MAX_EMAILS_PER_DAY]
     sent_count = 0
-    mailer     = SMTPHandler()
+    mailer     = SMTPHandler(source="wellfound", extra_dbs=[Config.MONGO_DB])
+    if mailer.registry is None:
+        print("[Pipeline] ❌ Duplicate guard unavailable (MongoDB) — not sending to avoid repeat emails.")
+        to_send = []
 
     for i, rec in enumerate(to_send, 1):
         email   = rec["email"]
@@ -608,6 +627,9 @@ def run_pipeline(args=None):
             db.log_sent_email(email, subject, company)
             sent_count += 1
             print(f"[Mailer] ✅ Sent → {email}")
+        elif result.get("status") == "skipped_duplicate":
+            db.emails.update_one({"email": email}, {"$set": {"status": "sent"}})
+            continue
         else:
             print(f"[Mailer] ❌ Failed → {email} | {result.get('error', '')}")
 
