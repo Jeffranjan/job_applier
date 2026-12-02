@@ -20,6 +20,30 @@ _INITIAL_SHELL_ENV = {k: v for k, v in os.environ.items()
                       if not (k in _ROOT_FILE_VALS and (_ROOT_FILE_VALS[k] or "") == v)}
 
 
+def _stdin_is_tty() -> bool:
+    """
+    True only when a person can type into this process. Separate function so tests can simulate one.
+    On Windows, isatty() is also True for the NUL device (Task Scheduler, redirected/automated runs),
+    so ask the OS whether stdin is a real console instead.
+    """
+    import sys
+    try:
+        if not (sys.stdin and sys.stdin.isatty()):
+            return False
+    except (AttributeError, ValueError):
+        return False
+    if sys.platform.startswith("win"):
+        try:
+            import ctypes
+            import msvcrt
+            handle = msvcrt.get_osfhandle(sys.stdin.fileno())
+            mode = ctypes.c_uint32()
+            return bool(ctypes.windll.kernel32.GetConsoleMode(handle, ctypes.byref(mode)))
+        except (OSError, ValueError, AttributeError):
+            return False
+    return True
+
+
 def list_available_profiles() -> list[str]:
     """Return profile names found under profiles/ (excluding _template)."""
     if not os.path.isdir(PROFILES_DIR):
@@ -107,6 +131,14 @@ class Config:
     OPENAI_API_KEY: str = ""
     OPENAI_MODEL: str = "gpt-4.1-mini"
     OPENAI_BASE_URL: str = "https://api.openai.com/v1"
+    # Assisted mode: YOU paste the prompt into ChatGPT / Claude / Gemini in your browser (no API key needed)
+    ASSISTED_SITE: str = "chatgpt"
+    ASSISTED_FOR: set[str] = {"email", "outreach"}
+    ASSISTED_OPEN_BROWSER: bool = True
+    ASSISTED_INPUT: str = "clipboard"
+    ASSISTED_MAX_PER_RUN: int = 25
+    ASSISTED_AUTO_ACCEPT: bool = False
+    ASSISTED_BATCH_SIZE: int = 10
     # Provider switches: ENABLE_<NAME>=true/false. AI_PROVIDERS (or --ai) = exact ordered chain for a run.
     AI_PROVIDERS: list[str] = []
     ENABLED_AI_PROVIDERS: dict[str, bool] = {}
@@ -287,6 +319,24 @@ class Config:
         cls.OPENAI_MODEL = get("OPENAI_MODEL", "gpt-4.1-mini").strip()
         cls.OPENAI_BASE_URL = get("OPENAI_BASE_URL", "https://api.openai.com/v1").strip().rstrip("/")
 
+        cls.ASSISTED_SITE = get("ASSISTED_SITE", "chatgpt").strip().lower()
+        if cls.ASSISTED_SITE not in ("chatgpt", "claude", "gemini"):
+            cls.ASSISTED_SITE = "chatgpt"
+        # live-apply steps can never wait for a human, whatever the setting says
+        cls.ASSISTED_FOR = {x.strip().lower() for x in get("ASSISTED_FOR", "email,outreach").split(",") if x.strip()} \
+            - {"screening", "intro_note"}
+        cls.ASSISTED_OPEN_BROWSER = get("ASSISTED_OPEN_BROWSER", "true").strip().lower() in ("1", "true", "yes", "on")
+        cls.ASSISTED_INPUT = get("ASSISTED_INPUT", "clipboard").strip().lower()
+        if cls.ASSISTED_INPUT not in ("clipboard", "paste", "file"):
+            cls.ASSISTED_INPUT = "clipboard"
+        cls.ASSISTED_AUTO_ACCEPT = get("ASSISTED_AUTO_ACCEPT", "false").strip().lower() in ("1", "true", "yes", "on")
+        for attr, key, default in (("ASSISTED_MAX_PER_RUN", "ASSISTED_MAX_PER_RUN", 25),
+                                   ("ASSISTED_BATCH_SIZE", "ASSISTED_BATCH_SIZE", 10)):
+            try:
+                setattr(cls, attr, max(1, int(get(key, str(default)) or default)))
+            except ValueError:
+                setattr(cls, attr, default)
+
         # Existing providers stay on by default (used when configured); Claude & ChatGPT are opt-in.
         cls.ENABLED_AI_PROVIDERS = {
             name: get(f"ENABLE_{name.upper()}", "true" if name in cls._DEFAULT_ON else "false").strip().lower()
@@ -432,11 +482,12 @@ class Config:
         return bool(_re.search(cls._DEVOPS_TRACK_RE, phrases[0]))
 
     # ── AI provider chain ───────────────────────────────────────
-    ALL_AI_PROVIDERS = ("bedrock", "gemini", "claude", "openai", "grok", "ollama")
+    ALL_AI_PROVIDERS = ("bedrock", "gemini", "claude", "openai", "grok", "ollama", "assisted")
     _DEFAULT_ON = {"bedrock", "gemini", "grok", "ollama"}
     _AUTO_EXTRAS = ("grok", "ollama")      # added behind primary/fallback automatically (as before)
     EXPLICIT_AI_SWITCHES: set[str] = set()
-    _PROVIDER_ALIASES = {"chatgpt": "openai", "gpt": "openai", "anthropic": "claude", "groq": "grok", "xai": "grok"}
+    _PROVIDER_ALIASES = {"chatgpt": "openai", "gpt": "openai", "anthropic": "claude", "groq": "grok", "xai": "grok",
+                         "manual": "assisted", "browser": "assisted"}
 
     @classmethod
     def _parse_provider_list(cls, raw: str) -> list[str]:
@@ -453,7 +504,15 @@ class Config:
             "openai": bool(cls.OPENAI_API_KEY),
             "claude": cls.claude_credentials_available(),
             "ollama": bool(cls.OLLAMA_BASE_URL),
+            "assisted": cls.assisted_available(),
         }.get(name, False)
+
+    @classmethod
+    def assisted_available(cls) -> bool:
+        """Assisted mode needs a person at the keyboard: never in Docker/cron/CI or without a terminal."""
+        if cls.is_non_interactive():
+            return False
+        return _stdin_is_tty()
 
     @classmethod
     def claude_credentials_available(cls) -> bool:
@@ -488,7 +547,8 @@ class Config:
     @classmethod
     def provider_model(cls, name: str) -> str:
         return {"bedrock": cls.BEDROCK_MODEL_ID, "gemini": cls.GEMINI_MODEL, "grok": cls.GROK_MODEL,
-                "openai": cls.OPENAI_MODEL, "claude": cls.CLAUDE_MODEL, "ollama": cls.OLLAMA_MODEL}.get(name, "")
+                "openai": cls.OPENAI_MODEL, "claude": cls.CLAUDE_MODEL, "ollama": cls.OLLAMA_MODEL,
+                "assisted": f"you via {cls.ASSISTED_SITE} in the browser"}.get(name, "")
 
     @classmethod
     def ai_chain_label(cls) -> str:
@@ -507,7 +567,8 @@ class Config:
             print(f"  ⚠️  Ignored unknown AI provider name(s): {', '.join(unknown)} "
                   f"(known: {', '.join(cls.ALL_AI_PROVIDERS)}, chatgpt, anthropic)")
         key_names = {"bedrock": "AWS_BEARER_TOKEN_BEDROCK", "gemini": "GEMINI_API_KEY", "grok": "GROK_API_KEY",
-                     "openai": "OPENAI_API_KEY", "claude": "ANTHROPIC_API_KEY", "ollama": "OLLAMA_BASE_URL"}
+                     "openai": "OPENAI_API_KEY", "claude": "ANTHROPIC_API_KEY", "ollama": "OLLAMA_BASE_URL",
+                     "assisted": "an interactive terminal (not NON_INTERACTIVE)"}
         for name in cls.ALL_AI_PROVIDERS:
             if name in chain:
                 state = f"✅ used (#{chain.index(name) + 1})"
@@ -613,7 +674,61 @@ class Config:
             "offers_in_hand": cls.OFFERS_IN_HAND,
             "has_pf": cls.HAS_PF,
             "willing_to_relocate": cls.WILLING_TO_RELOCATE,
+            # application-form extras (Wellfound & other ATS forms)
+            "socials": cls.social_links(),
+            "country": cls.candidate_country(),
+            "work_authorized_countries": cls.work_authorized_countries(),
+            "expected_salary": cls.profile_setting("EXPECTED_SALARY") or cls.EXPECTED_CTC,
+            "timezone": cls.profile_setting("YOUR_TIMEZONE")
+                        or ("IST (UTC+5:30)" if cls.candidate_country() == "India" else ""),
         }
+
+    # ── Links & facts for application forms ─────────────────────
+    # platform → profile key. All optional; only the ACTIVE profile's own values are used (never root .env).
+    SOCIAL_LINK_KEYS = {
+        "linkedin": "YOUR_LINKEDIN", "github": "YOUR_GITHUB", "portfolio": "YOUR_PORTFOLIO",
+        "gitlab": "YOUR_GITLAB", "twitter": "YOUR_TWITTER", "leetcode": "YOUR_LEETCODE",
+        "hackerrank": "YOUR_HACKERRANK", "stackoverflow": "YOUR_STACKOVERFLOW", "kaggle": "YOUR_KAGGLE",
+        "blog": "YOUR_BLOG", "dribbble": "YOUR_DRIBBBLE", "behance": "YOUR_BEHANCE", "youtube": "YOUR_YOUTUBE",
+        "resume": "YOUR_RESUME_URL",
+    }
+
+    @classmethod
+    def social_links(cls) -> dict[str, str]:
+        """{platform: url} for every link set in the active profile (+ YOUR_OTHER_LINKS="Name=url, Name2=url")."""
+        links: dict[str, str] = {}
+        for platform, key in cls.SOCIAL_LINK_KEYS.items():
+            val = (getattr(cls, key, "") if key in ("YOUR_LINKEDIN", "YOUR_GITHUB", "YOUR_PORTFOLIO") else "") \
+                or cls.profile_setting(key)
+            if val and val.strip():
+                links[platform] = val.strip()
+        for pair in cls.profile_setting("YOUR_OTHER_LINKS").split(","):
+            name, _, url = pair.partition("=")
+            if name.strip() and url.strip():
+                links[name.strip().lower()] = url.strip()
+        return links
+
+    _INDIA_HINTS = ("india", "delhi", "ncr", "haryana", "mumbai", "bengaluru", "bangalore", "hyderabad", "pune",
+                    "chennai", "kolkata", "noida", "gurgaon", "gurugram", "ahmedabad", "jaipur", "chandigarh")
+
+    @classmethod
+    def candidate_country(cls) -> str:
+        """YOUR_COUNTRY, else inferred (an Indian city/state in the location, or a +91 mobile number)."""
+        explicit = cls.profile_setting("YOUR_COUNTRY")
+        if explicit:
+            return explicit.strip()
+        where = f"{cls.CURRENT_LOCATION} {cls.YOUR_LOCATION}".lower()
+        if any(h in where for h in cls._INDIA_HINTS) or cls.YOUR_MOBILE.replace(" ", "").startswith("+91"):
+            return "India"
+        return ""
+
+    @classmethod
+    def work_authorized_countries(cls) -> list[str]:
+        """WORK_AUTHORIZED_COUNTRIES="India, UAE", else just the candidate's own country."""
+        raw = cls.profile_setting("WORK_AUTHORIZED_COUNTRIES")
+        if raw:
+            return [c.strip() for c in raw.split(",") if c.strip()]
+        return [cls.candidate_country()] if cls.candidate_country() else []
 
     @classmethod
     def missing_screening_fields(cls) -> list[str]:

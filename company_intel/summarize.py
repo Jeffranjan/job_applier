@@ -113,7 +113,11 @@ def ai_summary(profile: dict, page_texts: dict[str, str], role: str, skills: str
     if len(material) < 200:
         return None
     if generate is None:
-        from ai.llm_handler import generate_text as generate
+        from functools import partial
+
+        from ai.llm_handler import generate_text
+        generate = partial(generate_text, purpose="summary",
+                           label=f"Company summary for {profile.get('name') or profile.get('domain')}")
     safe_name = neutralize(profile.get("name") or profile.get("domain") or "", 80).replace('"', "'")
     prompt = PROMPT.format(role=role or "software engineer", skills=(skills or "")[:300], untrusted_note=UNTRUSTED_NOTE,
                            name=safe_name, domain=neutralize(profile.get("domain") or "", 120).replace('"', "'"),

@@ -306,7 +306,7 @@ def generate_ai_screening_answer(question: str, candidate: dict, job: dict, **_i
             "Rules: if it asks for a number, output ONLY the number. Yes/No questions start with Yes or No. "
             "Max 25 words. Return ONLY the answer text."
         )
-        answer = generate_text(prompt, max_tokens=60, temperature=0.2)
+        answer = generate_text(prompt, max_tokens=60, temperature=0.2, purpose="screening")
         if answer:
             answer = answer.strip().strip('"').strip("'").splitlines()[0].strip()
             if screening_answer_is_safe(answer, candidate):

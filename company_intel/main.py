@@ -264,7 +264,8 @@ def run_pipeline(args=None):
         run_outreach(Config, BaseConfig, db.client[Config.MONGO_DB], profiles,
                      dry_run=bool(getattr(args, "dry_run", False)) or BaseConfig.DRY_RUN,
                      limit=getattr(args, "limit", None), redraft=bool(getattr(args, "redraft", False)),
-                     export_dir=EXPORT_DIR)
+                     export_dir=EXPORT_DIR, batch=getattr(args, "assisted_batch", None),
+                     answers=getattr(args, "answers", None))
         db.close()
         return
     if getattr(args, "status", False):
@@ -405,6 +406,9 @@ def parse_args(argv=None) -> argparse.Namespace:
                    help="AI-email researched companies: founder or company inbox, one per company, never repeated")
     p.add_argument("--dry-run", action="store_true", help="With --outreach: draft & save emails, send nothing")
     p.add_argument("--redraft", action="store_true", help="With --outreach: rewrite drafts saved by an earlier dry run")
+    p.add_argument("--assisted-batch", choices=["export", "import"], default=None,
+                   help="With --outreach: export a prompt pack for ChatGPT/Claude/Gemini, or import its JSON answer")
+    p.add_argument("--answers", type=str, default=None, help="With --assisted-batch import: answer file (default: clipboard)")
     p.add_argument("--status", "--stats", action="store_true", help="Show stored company stats and exit")
     p.add_argument("--export-only", action="store_true", help="Export everything stored to CSV/JSON and exit")
     return p.parse_args(argv)

@@ -37,16 +37,26 @@ def _apply_ai_flag(argv: list[str]) -> None:
     --ai claude,openai  → AI_PROVIDERS for this run (exact ordered chain, applies to every platform).
     Must run BEFORE `config` is imported: the config snapshots shell overrides at import time.
     """
-    for i, arg in enumerate(argv):
-        value = arg.split("=", 1)[1] if arg.startswith("--ai=") else (argv[i + 1] if arg == "--ai" and i + 1 < len(argv) else None)
-        if value:
-            known = {"bedrock", "gemini", "claude", "openai", "grok", "ollama", "chatgpt", "gpt", "anthropic", "groq", "xai"}
-            unknown = [n.strip() for n in value.split(",") if n.strip() and n.strip().lower() not in known]
-            if unknown:
-                print(f"[AI] ⚠️  --ai: ignoring unknown provider(s) {', '.join(unknown)} "
-                      "(use: bedrock, gemini, claude, openai/chatgpt, grok, ollama)")
-            os.environ["AI_PROVIDERS"] = value
-            return
+    def _value(flag: str) -> str | None:
+        for i, arg in enumerate(argv):
+            if arg.startswith(flag + "="):
+                return arg.split("=", 1)[1]
+            if arg == flag and i + 1 < len(argv):
+                return argv[i + 1]
+        return None
+
+    site = _value("--assisted-site")
+    if site:
+        os.environ["ASSISTED_SITE"] = site.strip().lower()
+    value = _value("--ai")
+    if value:
+        known = {"bedrock", "gemini", "claude", "openai", "grok", "ollama", "assisted",
+                 "chatgpt", "gpt", "anthropic", "groq", "xai", "manual", "browser"}
+        unknown = [n.strip() for n in value.split(",") if n.strip() and n.strip().lower() not in known]
+        if unknown:
+            print(f"[AI] ⚠️  --ai: ignoring unknown provider(s) {', '.join(unknown)} "
+                  "(use: bedrock, gemini, claude, openai/chatgpt, grok, ollama, assisted)")
+        os.environ["AI_PROVIDERS"] = value
 
 
 _apply_ai_flag(sys.argv[1:])
@@ -172,7 +182,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--export-only", action="store_true", help="Company Intel: export all stored companies and exit")
     parser.add_argument("--ai", type=str, default=None, metavar="PROVIDERS",
                         help="AI providers for this run, in order, e.g. --ai claude,openai or --ai gemini,claude "
-                             "(bedrock, gemini, claude, openai/chatgpt, grok, ollama). Overrides ENABLE_* switches.")
+                             "(bedrock, gemini, claude, openai/chatgpt, grok, ollama, assisted). Overrides ENABLE_* switches. "
+                             "'assisted' = you paste prompts into ChatGPT/Claude/Gemini in your browser (no API key).")
+    parser.add_argument("--assisted-site", choices=["chatgpt", "claude", "gemini"], default=None,
+                        help="Assisted mode: which chat website to open (default ASSISTED_SITE or chatgpt)")
+    parser.add_argument("--assisted-batch", choices=["export", "import"], default=None,
+                        help="Company Intel --outreach: export a prompt pack for your chat app, or import its answer")
+    parser.add_argument("--answers", type=str, default=None, metavar="FILE",
+                        help="With --assisted-batch import: the saved chat answer (default: read the clipboard)")
     parser.add_argument("--no-ai", action="store_true", help="Company Intel: skip the AI company & product summary")
     parser.add_argument("--outreach", action="store_true",
                         help="Company Intel: AI-email founders/company inboxes of researched companies (one each, never repeated)")

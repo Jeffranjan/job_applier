@@ -564,30 +564,61 @@ def _call_provider(provider: str, prompt: str, max_tokens: int, temperature: flo
     return fn(prompt, max_tokens=max_tokens, temperature=temperature) if fn else None
 
 
-def _generate_text(prompt: str, max_tokens: int, temperature: float) -> tuple[str | None, str]:
+_NO_KEY_HINT_SHOWN = False
+
+
+def _print_no_key_hint() -> None:
+    """Phase 0: tell people without a paid API key how to get AI for free (once per run)."""
+    global _NO_KEY_HINT_SHOWN
+    if _NO_KEY_HINT_SHOWN:
+        return
+    _NO_KEY_HINT_SHOWN = True
+    print("[AI] 💡 No API key? Free options (see README → 'No API key? Start here'):\n"
+          "       1. Gemini free key (2 min, no card): https://aistudio.google.com/apikey → GEMINI_API_KEY=… and AI_PROVIDER=gemini\n"
+          "       2. Groq free key: https://console.groq.com/keys → GROK_API_KEY=gsk_…\n"
+          "       3. Ollama (offline, no key): https://ollama.com → ollama pull gemma3:12b\n"
+          "       4. Your ChatGPT / Claude / Gemini account by copy-paste: add --ai assisted")
+
+
+def _generate_text(prompt: str, max_tokens: int, temperature: float,
+                   purpose: str = "general", label: str = "") -> tuple[str | None, str]:
     """
     Try each provider in Config.ai_provider_chain() until one returns text (then templates).
     The chain honours ENABLE_<PROVIDER> switches, AI_PROVIDER / AI_FALLBACK_PROVIDER order,
     and AI_PROVIDERS / --ai for an exact per-run list. Returns: (text_or_None, provider_used).
+    purpose: email | outreach | summary | screening | intro_note | general — the assisted (copy-paste)
+    provider only answers the purposes in ASSISTED_FOR, and never live-apply steps.
+    label: short description shown to the person in assisted mode (e.g. "Email for Acme (DevOps)").
     """
-    providers = Config.ai_provider_chain()
+    providers = [p for p in Config.ai_provider_chain() if p != "assisted" or purpose in Config.ASSISTED_FOR]
     if not providers:
         print("[AI] ⚠️  No AI provider is enabled and configured — using templates")
+        _print_no_key_hint()
         return None, "templates"
 
     for idx, provider in enumerate(providers):
         if idx > 0:
             print(f"[AI] ↪ Trying fallback provider ({provider.upper()}: {_provider_model_name(provider)})")
-        result = _call_provider(provider, prompt, max_tokens, temperature)
+        if provider == "assisted":
+            result = _call_assisted(prompt, purpose=purpose, label=label)
+        else:
+            result = _call_provider(provider, prompt, max_tokens, temperature)
         if result:
             return result, provider
 
     return None, providers[0]
 
 
-def generate_text(prompt: str, max_tokens: int = 200, temperature: float = 0.3) -> str | None:
+def _call_assisted(prompt: str, purpose: str = "general", label: str = "") -> str | None:
+    """You paste the prompt into ChatGPT / Claude / Gemini in your browser (ai/assisted_provider.py)."""
+    from ai import assisted_provider
+    return assisted_provider.generate(prompt, Config, purpose=purpose, label=label)
+
+
+def generate_text(prompt: str, max_tokens: int = 200, temperature: float = 0.3,
+                  purpose: str = "general", label: str = "") -> str | None:
     """Public wrapper: run a free-form prompt through the configured provider chain."""
-    text, _ = _generate_text(prompt, max_tokens=max_tokens, temperature=temperature)
+    text, _ = _generate_text(prompt, max_tokens=max_tokens, temperature=temperature, purpose=purpose, label=label)
     return text.strip() if text else None
 
 
@@ -700,7 +731,8 @@ def generate_email_body(post_text: str, company: str = "", source: str = "Linked
         **ctx,
     )
 
-    body, used_provider = _generate_text(prompt, max_tokens=500, temperature=0.75)
+    body, used_provider = _generate_text(prompt, max_tokens=500, temperature=0.75, purpose="email",
+                                         label=f"Email body for {company or 'this job'} ({source})")
     provider_label = _provider_model_name(used_provider)
 
     if not body:
@@ -739,7 +771,8 @@ def generate_subject_line(post_text: str, company: str = "") -> str:
         company=neutralize(company, 80) or "your team",
     )
 
-    subject, used_provider = _generate_text(prompt, max_tokens=60, temperature=0.6)
+    subject, used_provider = _generate_text(prompt, max_tokens=60, temperature=0.6, purpose="email",
+                                            label=f"Subject line for {company or 'this job'}")
 
     if not subject:
         return _fallback_subject(company, post_text)
@@ -781,7 +814,8 @@ def generate_email_content(post_text: str, company: str = "", source: str = "Lin
         **ctx,
     )
 
-    raw, used_provider = _generate_text(prompt, max_tokens=600, temperature=0.7)
+    raw, used_provider = _generate_text(prompt, max_tokens=600, temperature=0.7, purpose="email",
+                                        label=f"Email (subject + body) for {company or 'this job'} ({source})")
     provider_label = _provider_model_name(used_provider)
 
     if not raw:

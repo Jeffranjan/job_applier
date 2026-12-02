@@ -27,13 +27,21 @@ A multi-platform job search automation suite. It finds jobs that fit your profil
 ## 🆕 What's New
 
 **New platforms & features**
+- **Smarter Wellfound application questions:** every question in the apply form is read with its options and answered from your profile:
+  - **Facts** come from rules: phone, email, salary, notice period, years per skill, relocation.
+  - **Links** come from your profile: LinkedIn, GitHub, portfolio, X/Twitter, LeetCode, Kaggle, blog and more. A link you haven't set is left blank, never faked.
+  - **Work authorization and sponsorship** are answered truthfully for the country named (`WORK_AUTHORIZED_COUNTRIES`).
+  - **Diversity (EEO) questions** get "prefer not to say".
+  - **Everything else** goes to the AI in one request per form, limited to the options offered.
+  - **No more blanket answers:** no "Yes" in text boxes, no ticking every skill, and a yes/no question that can't be decided truthfully is left unanswered instead of guessed.
 - **Naukri automator** (`--naukri`): native 1-click apply that answers screening chatbots and forms from your profile (CTC, notice period, experience per skill, location…), detects Naukri's real daily-limit notice, and keeps one saved login per profile.
 - **Remote Radar** (`--remote-radar`): DevOps/Cloud/SRE jobs from 8 public job boards, keeping only roles open worldwide or to India. Supports `--sources`, `--title`, `--open` and `--k8s`, and writes a separate CSV per run type.
 - **Company Intel** (`--company-intel`): researches companies from YC, Wellfound and the job boards (merged per company) or from your own list, collecting founders with LinkedIn/X/GitHub, public emails, socials, funding mentions, open jobs, plus **company & product information** and **AI outreach** (one personalised email per company to a founder or company inbox, never repeated, 30 s+ gaps): products and features, pricing, open-source projects, and an AI summary of what they build and how you fit.
 - **Kubernetes mode** (`--k8s`) for LinkedIn, Naukri and Remote Radar, with an "immediate joiner" line added to emails only in this mode.
+- **No API key? Assisted mode:** use your ChatGPT / Claude / Gemini account by copy-paste (`--ai assisted`), with one paste for up to 10 outreach emails (`--assisted-batch`). See [No API key? Start here](#-no-api-key-start-here).
 - **Claude & ChatGPT** join Bedrock, Gemini, Grok and Ollama. Switch each provider on or off with `ENABLE_<NAME>`, or pick them per run with `--ai claude,openai`. See [AI Provider Setup](#-ai-provider--fallback-setup).
 - **Multiple tracks per person:** e.g. `sidharth` (DevOps) and `sidharth_fullstack` (backend/Node.js/system design) sharing one history.
-- **Docker + CI/CD:** non-root Playwright image with Xvfb, a Compose stack with authenticated MongoDB, and GitHub Actions for lint, 478 tests, gitleaks, Trivy, a signed GHCR release, and Dependabot.
+- **Docker + CI/CD:** non-root Playwright image with Xvfb, a Compose stack with authenticated MongoDB, and GitHub Actions for lint, 557 tests, gitleaks, Trivy, a signed GHCR release, and Dependabot.
 - **AI guardrails everywhere:** untrusted job/company text can't steer the AI, and unsafe AI output (secrets, placeholders, injected text, stray contact details) never reaches an email or an application form. See [Security](#-security--best-practices).
 - **MIT `LICENSE`** with ownership details.
 
@@ -88,7 +96,7 @@ A multi-platform job search automation suite. It finds jobs that fit your profil
 - **Native auto-apply with status tracking:** `applied`, `external_ats`, `ineligible`, `not_available`, `already_applied`, `failed` (retry with `--retry-failed`). Naukri detects its real daily-limit notice and stops cleanly.
 - **Deliverability:** RFC-compliant multipart emails, spam-word checks, DNS MX verification and human-like send delays. The duplicate guard is enforced inside the mailer and refuses to send if the send history can't be checked.
 - **Company Intel:** builds research profiles from open, official sources only. Emails are only those companies publish; nothing is guessed.
-- **Production-ready:** pinned dependencies, 478 tests, a multi-stage non-root Docker image with Xvfb, a Compose stack with authenticated MongoDB, and SHA-pinned GitHub Actions with gitleaks, Trivy, SBOM, provenance and cosign signing.
+- **Production-ready:** pinned dependencies, 557 tests, a multi-stage non-root Docker image with Xvfb, a Compose stack with authenticated MongoDB, and SHA-pinned GitHub Actions with gitleaks, Trivy, SBOM, provenance and cosign signing.
 
 ---
 
@@ -118,7 +126,7 @@ A multi-platform job search automation suite. It finds jobs that fit your profil
 ├── remote_radar/               # Remote job boards: feed fetchers, filters, CSV export, outreach
 ├── company_intel/              # Company research: sources, website resolver, extractors, enrichers
 │
-├── tests/                      # 478 hermetic tests (MongoDB-backed ones use a throwaway DB)
+├── tests/                      # 557 hermetic tests (MongoDB-backed ones use a throwaway DB)
 ├── Dockerfile  compose.yaml  docker/entrypoint.sh  .dockerignore
 ├── .github/workflows/          # ci.yml (lint/test/scan/build) · release.yml (GHCR + signing)
 ├── .github/dependabot.yml
@@ -307,6 +315,53 @@ BEDROCK_MODEL_ID=anthropic.claude-3-5-sonnet-20241022-v2:0
 OLLAMA_BASE_URL=http://localhost:11434
 OLLAMA_MODEL=gemma3:12b
 ```
+
+---
+
+## 🆓 No API key? Start here
+
+You don't need a paid AI API. Pick one:
+
+| Option | Cost | Setup |
+|---|---|---|
+| **Gemini free key** (recommended) | Free (daily limits) | https://aistudio.google.com/apikey → `GEMINI_API_KEY=...` and `AI_PROVIDER=gemini`. Takes 2 minutes, no card needed. |
+| **Groq free key** | Free (rate limits) | https://console.groq.com/keys → `GROK_API_KEY=gsk_...` |
+| **Ollama** (offline) | Free | Install from https://ollama.com, then `ollama pull gemma3:12b` (needs ~8–16 GB RAM) |
+| **Assisted mode** | Your existing ChatGPT / Claude / Gemini account | `--ai assisted` (see below) |
+
+If no AI is available, the run prints these options once and uses your profile templates.
+
+### 🤝 Assisted mode: use your ChatGPT / Claude / Gemini account (copy-paste)
+
+The app builds each prompt from your profile and the job or company research in MongoDB, **copies it to your clipboard and opens the chat site**. **You** paste it, send it and copy the answer. The app reads the answer back, cleans it, checks it with the same guardrails as every other AI provider, and continues.
+
+```bash
+# one email at a time (press Enter after copying each answer)
+python main.py --remote-radar --profile sidharth --ai assisted --dry-run
+python main.py --linkedin --profile sidharth --ai gemini,assisted        # free Gemini API first, you only when it fails
+python main.py --naukri --profile sidharth --ai assisted --assisted-site claude
+
+# Company Intel outreach in batches: ONE paste for up to 10 companies
+python main.py --company-intel --profile sidharth --outreach --assisted-batch export --limit 10
+#   → paste the copied pack into a NEW chat, send, copy the whole JSON answer, then:
+python main.py --company-intel --profile sidharth --outreach --assisted-batch import             # reads the clipboard
+python main.py --company-intel --profile sidharth --outreach --assisted-batch import --answers answer.json
+python main.py --company-intel --profile sidharth --outreach --dry-run     # review the imported drafts
+python main.py --company-intel --profile sidharth --outreach               # send them (re-checked again first)
+```
+
+While waiting for an answer, you can press **Enter** (read the clipboard), **p** (paste the answer into the terminal and finish with `END`), **s** (skip; the next provider or template is used) or **q** (stop assisted mode for this run).
+
+| Rule | Why |
+|---|---|
+| The app **never** types into, clicks on or reads the chat websites. You do that. | Automating ChatGPT, Claude or Gemini breaks their terms and could get your account banned. |
+| Used only for emails and outreach drafts (`ASSISTED_FOR`), never for Naukri screening answers or Wellfound intro notes | Those happen inside a live apply with a timeout. |
+| Needs a person at the keyboard: switched off in Docker, cron, Task Scheduler and other automated runs | Nobody is there to paste. |
+| Every answer goes through the guardrails, and outreach drafts through `validate_draft` again before sending | Text pasted from a chat is just as untrusted as API output. |
+| Batch import accepts only companies from the exported pack, never already-emailed ones, and only for the profile that exported it (packs expire after 7 days) | A pasted answer can never add or repeat a recipient. |
+| Recipient addresses and your email and phone number are never put in prompts | Privacy: prompts are saved in your chat history. |
+
+Settings (`.env` or `profile.env`): `ENABLE_ASSISTED`, `ASSISTED_SITE=chatgpt|claude|gemini`, `ASSISTED_FOR=email,outreach`, `ASSISTED_INPUT=clipboard|paste|file`, `ASSISTED_AUTO_ACCEPT`, `ASSISTED_MAX_PER_RUN`, `ASSISTED_BATCH_SIZE`, `ASSISTED_OPEN_BROWSER`. Prompt and answer files go to `exports/assisted/` (git-ignored).
 
 ---
 
@@ -844,7 +899,7 @@ The image is a batch job, so schedule it with your OS:
 
 | Workflow | Trigger | What it does |
 |---|---|---|
-| **CI** (`.github/workflows/ci.yml`) | Push to `feature/**`, `fix/**`, PRs to `main`, manual | 1. **gitleaks** secret scan of the full history<br>2. **ruff** lint + **pytest** (478 tests, with a throwaway MongoDB service for the duplicate-email guard) on Python 3.12 & 3.13<br>3. **hadolint** Dockerfile lint<br>4. Image build (BuildKit + GitHub cache) + smoke tests: CLI starts, runs as non-root, Chromium launches headless & headed, **no secrets/personal files in the image**<br>5. **Trivy** CVE scan, uploaded to GitHub Security. Fails on fixable CRITICAL vulnerabilities. |
+| **CI** (`.github/workflows/ci.yml`) | Push to `feature/**`, `fix/**`, PRs to `main`, manual | 1. **gitleaks** secret scan of the full history<br>2. **ruff** lint + **pytest** (557 tests, with a throwaway MongoDB service for the duplicate-email guard) on Python 3.12 & 3.13<br>3. **hadolint** Dockerfile lint<br>4. Image build (BuildKit + GitHub cache) + smoke tests: CLI starts, runs as non-root, Chromium launches headless & headed, **no secrets/personal files in the image**<br>5. **Trivy** CVE scan, uploaded to GitHub Security. Fails on fixable CRITICAL vulnerabilities. |
 | **Release** (`.github/workflows/release.yml`) | Push to `main`, tags `v*.*.*`, manual | Runs CI as a gate, then builds and pushes to **GHCR** with tags (`latest`, `main`, `sha-xxxx`, semver), attaches **SBOM + SLSA provenance**, and **signs the image with cosign** (keyless, GitHub OIDC). |
 | **Dependabot** (`.github/dependabot.yml`) | Weekly | Grouped update PRs for pip, the Docker base image, Compose images and GitHub Actions |
 
