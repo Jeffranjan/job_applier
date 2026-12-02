@@ -70,6 +70,8 @@ class Config:
     LINKEDIN_SEARCH_QUERIES: list[str] = []
     LINKEDIN_HASHTAGS: list[str] = []
     LINKEDIN_SCRAPE_DAYS: int = 7
+    LINKEDIN_BLOCK_MEDIA: bool = True
+    LINKEDIN_QUERY_COOLDOWN_HOURS: float = 12.0
     MAX_POSTS_PER_SEARCH: int = 50
     SCROLL_PAUSE_TIME: float = 3.0
     HEADLESS: bool = False
@@ -212,6 +214,13 @@ class Config:
         cls.LINKEDIN_SEARCH_QUERIES = [q.strip() for q in raw_queries.split(",") if q.strip()]
         cls.LINKEDIN_HASHTAGS = cls.LINKEDIN_SEARCH_QUERIES
         cls.LINKEDIN_SCRAPE_DAYS = int(get("LINKEDIN_SCRAPE_DAYS", "7") or "7")
+        # Skip images & videos while scraping post text (not during login / security checks)
+        cls.LINKEDIN_BLOCK_MEDIA = get("LINKEDIN_BLOCK_MEDIA", "true").strip().lower() in ("1", "true", "yes", "on")
+        # A search query finished within this many hours is skipped on restart (0 = always search everything)
+        try:
+            cls.LINKEDIN_QUERY_COOLDOWN_HOURS = float(get("LINKEDIN_QUERY_COOLDOWN_HOURS", "12") or "12")
+        except ValueError:
+            cls.LINKEDIN_QUERY_COOLDOWN_HOURS = 12.0
         cls.MAX_POSTS_PER_SEARCH = int(get("MAX_POSTS_PER_SEARCH", "50") or "50")
         cls.SCROLL_PAUSE_TIME = float(get("SCROLL_PAUSE_TIME", "3") or "3")
         cls.HEADLESS = get("HEADLESS", "false").lower() == "true"

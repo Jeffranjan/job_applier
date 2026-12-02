@@ -27,6 +27,10 @@ A multi-platform job search automation suite. It finds jobs that fit your profil
 ## 🆕 What's New
 
 **New platforms & features**
+- **LinkedIn runs survive a stop and never repeat a search:**
+  - Posts **and** emails are saved to MongoDB after **every** search query, so stopping mid-run (Ctrl+C or closing the window) loses at most the query in progress.
+  - Finished queries are remembered in MongoDB (`scrape_query_state`), so a restart skips queries searched in the last `LINKEDIN_QUERY_COOLDOWN_HOURS` (default 12) and resumes where it stopped. `--rescrape` searches everything again, and `--status` shows the progress.
+  - Images and videos are skipped while reading search results (`LINKEDIN_BLOCK_MEDIA=true`), which cuts browser RAM and bandwidth on long runs. Login and security pages still load normally. See [Stop anytime & resume](#stop-anytime--resume-no-repeated-searches).
 - **Smarter Wellfound application questions:** every question in the apply form is read with its options and answered from your profile:
   - **Facts** come from rules: phone, email, salary, notice period, years per skill, relocation.
   - **Links** come from your profile: LinkedIn, GitHub, portfolio, X/Twitter, LeetCode, Kaggle, blog and more. A link you haven't set is left blank, never faked.
@@ -41,7 +45,7 @@ A multi-platform job search automation suite. It finds jobs that fit your profil
 - **No API key? Assisted mode:** use your ChatGPT / Claude / Gemini account by copy-paste (`--ai assisted`), with one paste for up to 10 outreach emails (`--assisted-batch`). See [No API key? Start here](#-no-api-key-start-here).
 - **Claude & ChatGPT** join Bedrock, Gemini, Grok and Ollama. Switch each provider on or off with `ENABLE_<NAME>`, or pick them per run with `--ai claude,openai`. See [AI Provider Setup](#-ai-provider--fallback-setup).
 - **Multiple tracks per person:** e.g. `sidharth` (DevOps) and `sidharth_fullstack` (backend/Node.js/system design) sharing one history.
-- **Docker + CI/CD:** non-root Playwright image with Xvfb, a Compose stack with authenticated MongoDB, and GitHub Actions for lint, 557 tests, gitleaks, Trivy, a signed GHCR release, and Dependabot.
+- **Docker + CI/CD:** non-root Playwright image with Xvfb, a Compose stack with authenticated MongoDB, and GitHub Actions for lint, 590 tests, gitleaks, Trivy, a signed GHCR release, and Dependabot.
 - **AI guardrails everywhere:** untrusted job/company text can't steer the AI, and unsafe AI output (secrets, placeholders, injected text, stray contact details) never reaches an email or an application form. See [Security](#-security--best-practices).
 - **MIT `LICENSE`** with ownership details.
 
@@ -75,7 +79,7 @@ A multi-platform job search automation suite. It finds jobs that fit your profil
                 ┌────────────┴─────────────┐                        │                     │
                 ▼                          ▼                        ▼                     │
        [ Native auto-apply ]   [ Recruiter email: MX check ]   exports/*.csv / *.json     │
-       Wellfound · Naukri      AI writer (Bedrock→Gemini→Grok)                            │
+       Wellfound · Naukri      AI chain (6 AIs + you) + guardrails                        │
                 │              Duplicate guard → SMTP + resume                            │
                 └────────────┬─────────────┘                                              │
                              ▼                                                            │
@@ -90,13 +94,15 @@ A multi-platform job search automation suite. It finds jobs that fit your profil
 ## ✨ Key Highlights
 
 - **Multi-profile:** `profiles/<name>/profile.env` holds a complete candidate: identity, skills, pitch, target roles per platform, screening answers, SMTP and logins. Profiles for the same person can share one database, so applications and emails are never duplicated across them.
-- **Multi-provider AI fallback:** AWS Bedrock → Google Gemini → Groq/xAI Grok → local Ollama. If one is down or out of quota, the next takes over automatically. Emails mention where the job was seen (LinkedIn, Naukri.com, Remotive…).
+- **Multi-provider AI fallback:** AWS Bedrock → Google Gemini → Claude → ChatGPT → Groq/xAI Grok → local Ollama, each switchable with `ENABLE_<NAME>` or chosen per run with `--ai`. If one is down or out of quota, the next takes over automatically. With no API key, **assisted mode** lets you use your ChatGPT, Claude or Gemini account by copy-paste. Emails mention where the job was seen (LinkedIn, Naukri.com, Remotive…).
+- **Resumable LinkedIn scraping:** results are saved after every search query, and finished queries are skipped on restart, so long runs can be stopped at any time without losing data or repeating searches.
+- **Truthful application forms:** Wellfound questions are answered from your profile (links, salary, notice, experience, work authorization) and the AI. Text boxes never get a bare "Yes", and claims you can't back up are never made.
 - **Title-based role filters:** a job counts only if its *title* is one of your roles (e.g. Wellfound `WF_TITLE_KEYWORDS`, Remote Radar `RR_TITLE_KEYWORDS`), with seniority and non-engineering titles excluded when you target ≤3 years.
 - **Kubernetes mode (`--k8s`):** on LinkedIn, Naukri and Remote Radar it switches to Kubernetes searches and a strict Kubernetes-role filter, and adds an "immediate joiner" line to emails. Off unless you pass the flag.
 - **Native auto-apply with status tracking:** `applied`, `external_ats`, `ineligible`, `not_available`, `already_applied`, `failed` (retry with `--retry-failed`). Naukri detects its real daily-limit notice and stops cleanly.
 - **Deliverability:** RFC-compliant multipart emails, spam-word checks, DNS MX verification and human-like send delays. The duplicate guard is enforced inside the mailer and refuses to send if the send history can't be checked.
 - **Company Intel:** builds research profiles from open, official sources only. Emails are only those companies publish; nothing is guessed.
-- **Production-ready:** pinned dependencies, 557 tests, a multi-stage non-root Docker image with Xvfb, a Compose stack with authenticated MongoDB, and SHA-pinned GitHub Actions with gitleaks, Trivy, SBOM, provenance and cosign signing.
+- **Production-ready:** pinned dependencies, 590 tests, a multi-stage non-root Docker image with Xvfb, a Compose stack with authenticated MongoDB, and SHA-pinned GitHub Actions with gitleaks, Trivy, SBOM, provenance and cosign signing.
 
 ---
 
@@ -115,7 +121,8 @@ A multi-platform job search automation suite. It finds jobs that fit your profil
 │   └── <name>/profile.env              # Your profiles (gitignored)
 │
 ├── scraper/  database/         # LinkedIn: post scraper, email extractor, sessions, MongoDB
-├── ai/                         # LLM fallback chain, email writer, relevance & Kubernetes filters
+├── ai/                         # AI chain (llm_handler, claude_provider, assisted_provider + clipboard),
+│                               # guardrails, form_answers (application questions), email writer, relevance filters
 ├── mailer/
 │   ├── smtp_handler.py         # MIME mailer, signature, resume attachment
 │   ├── sent_registry.py        # Global "already emailed" guard (all platforms & profiles)
@@ -126,7 +133,7 @@ A multi-platform job search automation suite. It finds jobs that fit your profil
 ├── remote_radar/               # Remote job boards: feed fetchers, filters, CSV export, outreach
 ├── company_intel/              # Company research: sources, website resolver, extractors, enrichers
 │
-├── tests/                      # 557 hermetic tests (MongoDB-backed ones use a throwaway DB)
+├── tests/                      # 590 hermetic tests (MongoDB-backed ones use a throwaway DB)
 ├── Dockerfile  compose.yaml  docker/entrypoint.sh  .dockerignore
 ├── .github/workflows/          # ci.yml (lint/test/scan/build) · release.yml (GHCR + signing)
 ├── .github/dependabot.yml
@@ -199,6 +206,11 @@ YOUR_SKILLS=Kubernetes, Docker, AWS, Terraform, CI/CD, GitHub Actions, Prometheu
 YOUR_VALUE_PROPOSITION=One or two sentences on what you've built and run
 YOUR_MOBILE=+91 XXXXXXXXXX
 YOUR_LINKEDIN=https://www.linkedin.com/in/profile/
+YOUR_GITHUB=https://github.com/you
+YOUR_PORTFOLIO=https://you.dev
+# optional links typed into application forms that ask for them (blank = left empty, never faked):
+# YOUR_TWITTER, YOUR_GITLAB, YOUR_LEETCODE, YOUR_HACKERRANK, YOUR_STACKOVERFLOW, YOUR_KAGGLE, YOUR_BLOG,
+# YOUR_DRIBBBLE, YOUR_BEHANCE, YOUR_YOUTUBE, YOUR_RESUME_URL, YOUR_OTHER_LINKS="Codeforces=https://…"
 YOUR_NOTICE_PERIOD=Immediate joiner   # added to emails only with --k8s
 RESUME_PATH=assets/resume.pdf
 
@@ -233,6 +245,12 @@ WILLING_TO_RELOCATE=true
 OTHER_SKILL_YEARS=1                  # years claimed for skills NOT in YOUR_SKILLS
 CURRENT_COMPANY=                     # optional; otherwise answered "Available on request"
 CORE_SKILLS=                         # optional extra skills to claim full experience for
+
+# ── Application forms (Wellfound & other ATS) — all optional ──
+WORK_AUTHORIZED_COUNTRIES=India      # "authorized to work in X?" / "need sponsorship?" are answered truthfully
+EXPECTED_SALARY=                     # e.g. USD 25-35k/year for international roles (default: EXPECTED_CTC)
+YOUR_COUNTRY=                        # default: inferred from your location or a +91 number
+YOUR_TIMEZONE=                       # default: IST (UTC+5:30) for India
 ```
 
 Every Naukri screening answer (CTC, notice days, experience per skill, contacts, location) is derived from these fields and `YOUR_*`. Nothing personal is hardcoded in the code. Skills in `YOUR_SKILLS`, words from `YOUR_ROLE` (e.g. DevOps, Cloud, Platform, MLOps) and `CORE_SKILLS` get your full experience years. Other skills get `OTHER_SKILL_YEARS`. Unknown numeric/ID fields (pincode, PAN, dates) are left blank rather than guessed. Optional `screening_qa.json` at the project root can override specific questions (`{"keyword_qa_rules": [{"keywords": ["bond"], "answer": "No"}]}`).
@@ -271,7 +289,7 @@ A provider that's switched on but has no key is skipped. **Order:** `AI_PROVIDER
 **Pick providers for one run** with `--ai` (exact order; listing a provider turns it on for that run):
 
 ```bash
-python main.py --linkedin --profile sidharth --ai claude,openai          # Claude, then ChatGPT
+python main.py --profile sidharth --ai claude,openai                     # LinkedIn: Claude, then ChatGPT
 python main.py --naukri --profile sidharth --ai chatgpt,gemini           # aliases: chatgpt=openai, anthropic=claude
 python main.py --company-intel --outreach --dry-run --ai claude          # Claude only (then templates)
 ```
@@ -338,7 +356,7 @@ The app builds each prompt from your profile and the job or company research in 
 ```bash
 # one email at a time (press Enter after copying each answer)
 python main.py --remote-radar --profile sidharth --ai assisted --dry-run
-python main.py --linkedin --profile sidharth --ai gemini,assisted        # free Gemini API first, you only when it fails
+python main.py --profile sidharth --ai gemini,assisted                   # LinkedIn: free Gemini API first, you only when it fails
 python main.py --naukri --profile sidharth --ai assisted --assisted-site claude
 
 # Company Intel outreach in batches: ONE paste for up to 10 companies
@@ -442,7 +460,11 @@ python remote_radar/main.py --help
 | LinkedIn — send to saved backlog only (no browser) | `python main.py --profile devops --email-only` |
 | LinkedIn — force scraping even if `SCRAPE_MODE=false` | `python main.py --profile devops --scrape` |
 | LinkedIn — test SMTP login and exit | `python main.py --profile devops --test-smtp` |
-| LinkedIn — DB stats (posts, pending, sent today) and exit | `python main.py --profile devops --status` |
+| LinkedIn — DB stats (queries searched, posts, pending, sent today) and exit | `python main.py --profile devops --status` |
+| LinkedIn — search every query again (ignore "already searched") | `python main.py --profile devops --rescrape` |
+| Any platform — pick the AI for this run | `python main.py --profile devops --ai claude,openai` |
+| Any platform — no API key: copy-paste with your ChatGPT/Claude/Gemini | `python main.py --profile devops --ai assisted --dry-run` |
+| Outreach in batches with your chat app (export ➜ paste ➜ import) | `python main.py --company-intel --profile devops --outreach --assisted-batch export` |
 | **LinkedIn — Kubernetes roles only** ☸️ | `python main.py --profile devops --k8s` |
 | LinkedIn — Kubernetes only, preview | `python main.py --profile devops --k8s --dry-run` |
 | LinkedIn — Kubernetes only, backlog | `python main.py --profile devops --k8s --email-only` |
@@ -508,6 +530,24 @@ Checks your SMTP login and exits:
 python main.py --profile devops --test-smtp
 ```
 
+#### Stop anytime & resume (no repeated searches)
+A full run searches every query in `LINKEDIN_SEARCH_QUERIES` (often 50–75 hashtags and phrases), which takes a while. It's safe to stop at any time:
+
+| What | How |
+|---|---|
+| **Saved after every query** | Each query's posts are saved, filtered and mined for emails **immediately** (MongoDB `scraped_posts` + `extracted_emails`). Stopping with Ctrl+C or closing the window loses at most the query in progress. The run prints how much is already saved. |
+| **No repeated searches** | A finished query is recorded **per profile and per mode** (normal / `--k8s`) in `scrape_query_state` (when it finished, posts found, times searched), so two tracks sharing a database (e.g. `sidharth` and `sidharth_fullstack`) each still run their own searches and filters. On restart, queries finished in the last `LINKEDIN_QUERY_COOLDOWN_HOURS` (default **12**) are skipped instantly, so the run resumes where it stopped. Interrupted queries are searched again; queries that found nothing count as done. |
+| **Search everything again** | `--rescrape` for one run, or `LINKEDIN_QUERY_COOLDOWN_HOURS=0` to always search everything. |
+| **See progress** | `--status` shows e.g. `Queries searched: 40/75 in the last 12h`. |
+| **Lower RAM** | While reading search results, images and videos from LinkedIn's media servers aren't downloaded (`LINKEDIN_BLOCK_MEDIA=true`, default). This uses Chrome's own blocklist, so the browser cache keeps working and LinkedIn's data requests are never touched. Post text and emails are unaffected; login and security-check pages still load images. If LinkedIn ever shows extra checks, set it to `false`. |
+
+```powershell
+python main.py --profile devops --scrape-only      # stop it whenever you like…
+python main.py --profile devops --scrape-only      # …and run again: continues with the remaining queries
+python main.py --profile devops --status           # how many queries are done
+python main.py --profile devops --rescrape         # fresh search of every query
+```
+
 #### ☸️ Kubernetes-Only Mode (`--kubernetes` / `--k8s`)
 Targets **only Kubernetes roles**. Everything below is active **only when you pass the flag**. Without it, the normal pipeline runs unchanged.
 
@@ -545,8 +585,11 @@ KUBERNETES_KEYWORDS=kubernetes,k8s,eks,aks,gke,openshift,helm chart,cka,ckad
 | `--email-only` | Skip scraping, send from MongoDB backlog |
 | `--scrape` | Force scraping regardless of `SCRAPE_MODE` |
 | `--test-smtp` | Test SMTP login and exit |
-| `--status`, `--stats` | Show LinkedIn DB stats (posts, pending, sent today, replies) and exit. Never starts a run |
+| `--status`, `--stats` | Show LinkedIn DB stats (queries searched, posts, pending, sent today, replies) and exit. Never starts a run |
+| `--rescrape` | Search every query again, including ones finished within `LINKEDIN_QUERY_COOLDOWN_HOURS` |
 | `--kubernetes`, `--k8s` | Kubernetes roles only (queries, filter, backlog, availability line) |
+| `--ai <list>` | AI providers for this run, in order (`bedrock`, `gemini`, `claude`, `openai`/`chatgpt`, `grok`, `ollama`, `assisted`) |
+| `--assisted-site <site>` | Assisted mode: open `chatgpt`, `claude` or `gemini` |
 | `--wellfound` | Run the Wellfound automator instead (same as `python wellfound/main.py`) |
 | `--naukri` | Run the Naukri automator instead (see section 3) |
 | `--remote-radar`, `--remote` | Run the Global Remote/Contract Radar instead (see section 4) |
@@ -581,6 +624,20 @@ Scraping saves **only** these jobs, including each company's Wellfound slug and 
 WELLFOUND_ROLE_SLUGS=devops-engineer,site-reliability-engineer,cloud-engineer,platform-engineer
 WF_TITLE_KEYWORDS=devops,sre,site reliability,platform engineer,cloud engineer,infrastructure engineer,kubernetes,mlops
 ```
+
+#### How application questions are answered
+Many companies add their own questions to the apply form. Each question is read together with its options, then answered in this order:
+
+| Step | Questions | Answer |
+|---|---|---|
+| 1. **Profile facts** | phone, email, name, location, time zone, salary (current and expected), notice period / start date, years of experience (total or per skill), education, "how did you hear about us" | From your profile. Skills in `YOUR_SKILLS` get your full years; other skills get `OTHER_SKILL_YEARS`. |
+| 2. **Links** | LinkedIn, GitHub, portfolio/website, X/Twitter, GitLab, LeetCode, HackerRank, Stack Overflow, Kaggle, blog, Dribbble, Behance, YouTube, resume link, "any other links" | From your profile (`YOUR_LINKEDIN`, `YOUR_TWITTER`, …). A link you haven't set is **left blank**, never faked. A portfolio question falls back to GitHub, then LinkedIn. |
+| 3. **Yes/No facts** | work authorization, visa sponsorship, relocation, 18+, background check, consent, "worked here before", "N+ years of X" | Decided truthfully. "Authorized to work in the **US**?" → **No** unless the US is in `WORK_AUTHORIZED_COUNTRIES`; "5+ years of Kubernetes?" compares with your real years. |
+| 4. **Diversity (EEO)** | gender, race/ethnicity, veteran, disability, pronouns | "Prefer not to say" when offered, otherwise left blank |
+| 5. **Everything else** | open questions, project descriptions, tool checklists, preferences | The AI writes them in **one request per form**, using your profile and the job description. Option answers must be one of the offered options. Checklists tick **only** skills you have. Long answers are written for that company and checked by the guardrails. The intro note goes only into note / cover-letter / "why us" boxes. |
+| 6. **Fallback** | anything the AI couldn't answer safely | A sensible general answer: never a bare "Yes" in a text box. A yes/no question that can't be decided truthfully is left unanswered rather than guessed. |
+
+Searchable dropdowns (e.g. location pickers) are left to the site's default. `--dry-run` prints every question with its answer and where it came from (`[rule]`, `[ai]`, `[fallback]`, `[missing]`), so you can check real forms before anything is submitted.
 
 #### Scrape Fresh Jobs Only
 ```powershell
@@ -806,8 +863,9 @@ docker start mongodb
 .venv\Scripts\activate
 
 # LinkedIn — Kubernetes roles, immediate joiner
+python main.py --profile devops --status            # queries already searched today, pending emails
 python main.py --profile devops --k8s --dry-run     # check previews
-python main.py --profile devops --k8s               # send
+python main.py --profile devops --k8s               # send (stop anytime; re-running resumes)
 
 # Wellfound — applications
 python wellfound/main.py --profile devops --status
@@ -899,7 +957,7 @@ The image is a batch job, so schedule it with your OS:
 
 | Workflow | Trigger | What it does |
 |---|---|---|
-| **CI** (`.github/workflows/ci.yml`) | Push to `feature/**`, `fix/**`, PRs to `main`, manual | 1. **gitleaks** secret scan of the full history<br>2. **ruff** lint + **pytest** (557 tests, with a throwaway MongoDB service for the duplicate-email guard) on Python 3.12 & 3.13<br>3. **hadolint** Dockerfile lint<br>4. Image build (BuildKit + GitHub cache) + smoke tests: CLI starts, runs as non-root, Chromium launches headless & headed, **no secrets/personal files in the image**<br>5. **Trivy** CVE scan, uploaded to GitHub Security. Fails on fixable CRITICAL vulnerabilities. |
+| **CI** (`.github/workflows/ci.yml`) | Push to `feature/**`, `fix/**`, PRs to `main`, manual | 1. **gitleaks** secret scan of the full history<br>2. **ruff** lint + **pytest** (590 tests, with a throwaway MongoDB service for the duplicate-email guard) on Python 3.12 & 3.13<br>3. **hadolint** Dockerfile lint<br>4. Image build (BuildKit + GitHub cache) + smoke tests: CLI starts, runs as non-root, Chromium launches headless & headed, **no secrets/personal files in the image**<br>5. **Trivy** CVE scan, uploaded to GitHub Security. Fails on fixable CRITICAL vulnerabilities. |
 | **Release** (`.github/workflows/release.yml`) | Push to `main`, tags `v*.*.*`, manual | Runs CI as a gate, then builds and pushes to **GHCR** with tags (`latest`, `main`, `sha-xxxx`, semver), attaches **SBOM + SLSA provenance**, and **signs the image with cosign** (keyless, GitHub OIDC). |
 | **Dependabot** (`.github/dependabot.yml`) | Weekly | Grouped update PRs for pip, the Docker base image, Compose images and GitHub Actions |
 
@@ -936,6 +994,9 @@ pytest
 3. **Apollo Cache Extraction**: Scrapes Wellfound's embedded `__NEXT_DATA__` JSON directly, bypassing CSS obfuscation, infinite scroll locks, and DOM parsing instability.
 4. **Stealth Browser Context**: Automatically removes `navigator.webdriver`, configures realistic viewport dimensions, headers, and persistent cookies.
 5. **Terminal Status State Machine**: Ensures unavailable, external, or restricted jobs are permanently flagged to avoid queue loops.
+6. **Per-query checkpoints (LinkedIn)**: Results are saved after every search query, and finished queries are recorded in `scrape_query_state`. Interrupted runs lose at most one query, and restarts never repeat a recent search.
+7. **Lean browser while scraping**: Images and videos are skipped only while reading search results (`LINKEDIN_BLOCK_MEDIA`), and only one query's posts are held in memory at a time.
+8. **Form-safe answering**: Application forms are read as structured questions and filled by option index, so answers can't land in the wrong field, and leftover markers are cleared before each pass.
 
 ---
 
