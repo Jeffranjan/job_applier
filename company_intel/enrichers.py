@@ -128,5 +128,15 @@ def github_org(client, org: str, token: str = "") -> dict:
     d = client.get_json(f"https://api.github.com/orgs/{org}", headers=headers) or {}
     if not d:
         return {}
-    return {k: d.get(k) for k in ("login", "name", "blog", "email", "twitter_username", "location",
-                                  "public_repos", "followers", "html_url") if d.get(k) not in (None, "")}
+    out = {k: d.get(k) for k in ("login", "name", "blog", "email", "twitter_username", "location",
+                                 "public_repos", "followers", "html_url") if d.get(k) not in (None, "")}
+    # Open-source products: the org's most-starred public repos (one extra request)
+    repos = client.get_json(f"https://api.github.com/orgs/{org}/repos", headers=headers,
+                            params={"per_page": 100, "type": "public", "sort": "updated"}) or []
+    top = sorted((r for r in repos if isinstance(r, dict) and not r.get("fork") and not r.get("archived")),
+                 key=lambda r: r.get("stargazers_count") or 0, reverse=True)[:5]
+    if top:
+        out["top_repos"] = [{"name": r.get("name"), "description": (r.get("description") or "")[:200],
+                             "stars": r.get("stargazers_count") or 0, "language": r.get("language"),
+                             "url": r.get("html_url"), "topics": (r.get("topics") or [])[:6]} for r in top]
+    return out

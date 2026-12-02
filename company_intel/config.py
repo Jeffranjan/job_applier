@@ -60,7 +60,7 @@ class CompanyIntelConfig:
     BOARDS: list[str] = []                  # remote job boards used by --source boards/all
     BOARD_SEARCH_KEYWORDS: list[str] = []   # search terms for boards that support search (Himalayas)
 
-    MAX_PAGES_PER_SITE: int = 8
+    MAX_PAGES_PER_SITE: int = 10
     REQUEST_TIMEOUT: int = 15
     DELAY_PER_REQUEST: float = 1.0          # politeness delay between requests to the same site
     WORKERS: int = 6                        # companies researched in parallel
@@ -68,6 +68,9 @@ class CompanyIntelConfig:
     VERIFY_EMAIL_MX: bool = True
     USE_WIKIDATA: bool = True
     USE_GITHUB: bool = True
+    AI_SUMMARY: bool = True                 # AI company & product summary (shared AI chain)
+    CANDIDATE_ROLE: str = ""
+    CANDIDATE_SKILLS: str = ""
     GITHUB_TOKEN: str = ""                  # optional: raises GitHub API limit from 60 to 5000/h
     USER_AGENT: str = "job-applier-company-intel/1.0 (+https://github.com/sidharthhhh/job_applier)"
 
@@ -91,7 +94,10 @@ class CompanyIntelConfig:
         cls.BOARDS = [b.lower() for b in _list(s("CI_BOARDS", s("RR_SOURCES", DEFAULT_BOARDS)))]
         cls.BOARD_SEARCH_KEYWORDS = _list(s("CI_BOARD_SEARCH_KEYWORDS",
                                             s("RR_SEARCH_KEYWORDS", "devops,kubernetes,site reliability,cloud engineer,platform engineer")))
-        cls.MAX_PAGES_PER_SITE = _int(s("CI_MAX_PAGES_PER_SITE", "8"), 8)
+        cls.MAX_PAGES_PER_SITE = _int(s("CI_MAX_PAGES_PER_SITE", "10"), 10)
+        cls.AI_SUMMARY = _bool(s("CI_AI_SUMMARY"), True)
+        cls.CANDIDATE_ROLE = BaseConfig.YOUR_ROLE
+        cls.CANDIDATE_SKILLS = BaseConfig.YOUR_SKILLS
         cls.REQUEST_TIMEOUT = _int(s("CI_REQUEST_TIMEOUT", "15"), 15)
         cls.DELAY_PER_REQUEST = float(s("CI_DELAY_PER_REQUEST", "1.0"))
         cls.WORKERS = max(1, _int(s("CI_WORKERS", "6"), 6))
@@ -118,7 +124,7 @@ class CompanyIntelConfig:
             print(f"  Hiring only      : {cls.ONLY_HIRING} | Max team size: {cls.MAX_TEAM_SIZE or 'any'}")
         print(f"  Companies/run    : {cls.LIMIT} | Workers: {cls.WORKERS} | Pages/site: {cls.MAX_PAGES_PER_SITE}")
         print(f"  Job keywords     : {', '.join(cls.JOB_KEYWORDS[:8])}{'…' if len(cls.JOB_KEYWORDS) > 8 else ''}")
-        print(f"  Wikidata/GitHub  : {cls.USE_WIKIDATA}/{cls.USE_GITHUB} | MX check: {cls.VERIFY_EMAIL_MX}")
+        print(f"  Wikidata/GitHub  : {cls.USE_WIKIDATA}/{cls.USE_GITHUB} | MX check: {cls.VERIFY_EMAIL_MX} | AI summary: {cls.AI_SUMMARY}")
         print(f"  MongoDB          : {cls.MONGO_DB}.{cls.COLLECTION}")
         print("=" * 55)
 

@@ -12,7 +12,7 @@ from urllib.parse import urlparse
 from company_intel import extractors as ex
 from company_intel.enrichers import JOB_FETCHERS, github_org, relevant_jobs, wikidata_lookup
 
-PAGE_PRIORITY = ("team", "about", "careers", "contact", "press")
+PAGE_PRIORITY = ("team", "about", "product", "pricing", "careers", "contact", "customers", "press")
 MAX_SITE_FOUNDERS = 4
 
 
@@ -114,6 +114,7 @@ def research_company(company: dict, client, cfg) -> dict:
                     queue.append((url, kind))
         if discovered.get("careers"):
             profile["careers_url"] = discovered["careers"][0]
+        page_urls = {kind: (discovered.get(kind) or [None])[0] for kind in ("product", "pricing", "docs", "customers")}
         for url, kind in queue[: max(0, cfg.MAX_PAGES_PER_SITE - 1)]:
             got = client.get_page(url)
             # ignore redirects that leave the company's site (e.g. /discord → discord.com)
@@ -122,8 +123,28 @@ def research_company(company: dict, client, cfg) -> dict:
 
     site_founders, emails, jsonld = [], {}, {}
     full_text = []
+    page_texts: dict[str, str] = {}          # first page of each kind → text (for the AI summary)
+    meta: dict = {}
+    products: list[dict] = []
+    features: list[str] = []
+    pricing: dict = {}
+    if not home:
+        page_urls = {}
     for url, html, kind in pages:
         profile["pages_crawled"].append(url)
+        text = ex.html_to_text(html)
+        page_texts.setdefault(kind, text[:6000])
+        if kind == "home":
+            meta = ex.extract_meta(html)
+        for prod in ex.extract_jsonld_products(html):
+            if prod["name"].lower() not in {p["name"].lower() for p in products}:
+                products.append(prod)
+        if kind == "product" or (kind == "home" and not page_urls.get("product")):
+            for feat in ex.extract_features(html):
+                if feat.lower() not in {f.lower() for f in features}:
+                    features.append(feat)
+        if kind == "pricing" and not pricing:
+            pricing = ex.extract_pricing(text)
         for e in ex.extract_emails(html):
             emails.setdefault(e, url)
         for k, v in ex.extract_socials(html).items():
@@ -142,7 +163,7 @@ def research_company(company: dict, client, cfg) -> dict:
                     f["source"] = "website"
                     site_founders.append(f)
         if kind in ("home", "about", "press"):
-            full_text.append(ex.html_to_text(html))
+            full_text.append(text)
 
     if jsonld:
         profile["name"] = profile["name"] or jsonld.get("name")
@@ -236,6 +257,47 @@ def research_company(company: dict, client, cfg) -> dict:
                 profile["socials"].setdefault("x", f"https://x.com/{gh['twitter_username']}")
 
     profile["founders"] = _merge_founders(wd.get("founders", []), jsonld_founders, site_founders)
+
+    # ── 4b. Company & product information ──────────────────
+    yc = profile.get("yc") or {}
+    profile["company"] = {k: v for k, v in {
+        "tagline": meta.get("tagline"),
+        "meta_description": meta.get("description"),
+        "keywords": meta.get("keywords"),
+        "overview": yc.get("description") or jsonld.get("description") or meta.get("description"),
+        "industries": yc.get("industries") or None,
+        "tags": yc.get("tags") or None,
+        "stage": yc.get("stage"),
+        "yc_batch": yc.get("batch"),
+        "team_size": yc.get("team_size") or profile.get("employees"),
+        "founded": profile.get("founded"),
+        "location": profile.get("location") or yc.get("locations"),
+        "logo": yc.get("logo") or meta.get("image"),
+    }.items() if v}
+    oss = [{"name": r["name"], "description": r.get("description"), "stars": r.get("stars"),
+            "language": r.get("language"), "url": r.get("url"), "source": "github"}
+           for r in (profile.get("github") or {}).get("top_repos", []) if (r.get("stars") or 0) >= 50]
+    profile["product"] = {k: v for k, v in {
+        "products": products or None,
+        "features": features[:12] or None,
+        "pricing": pricing or None,
+        "open_source": oss or None,
+        "pages": {k: v for k, v in page_urls.items() if v} or None,
+    }.items() if v}
+    if not profile["description"]:
+        profile["description"] = meta.get("description") or meta.get("tagline")
+
+    # ── 4c. AI company & product summary (only from the crawled material) ──
+    if getattr(cfg, "AI_SUMMARY", False):
+        try:
+            from company_intel.summarize import ai_summary
+            summary = ai_summary(profile, page_texts, cfg.CANDIDATE_ROLE, cfg.CANDIDATE_SKILLS)
+        except Exception as err:
+            summary = None
+            profile["errors"].append(f"ai summary: {err}")
+        if summary:
+            profile["ai_summary"] = summary
+            profile["description"] = profile["description"] or summary.get("one_liner")
 
     # ── 5. Emails: classify + optional MX check ────────────
     verify = None

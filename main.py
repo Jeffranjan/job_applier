@@ -150,6 +150,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--all-companies", action="store_true", help="Company Intel: include YC companies not hiring")
     parser.add_argument("--refresh", action="store_true", help="Company Intel: re-research recently researched companies")
     parser.add_argument("--export-only", action="store_true", help="Company Intel: export all stored companies and exit")
+    parser.add_argument("--no-ai", action="store_true", help="Company Intel: skip the AI company & product summary")
     parser.add_argument(
         "--apply-only", "--unapplied", "--backlog-only",
         dest="apply_only",

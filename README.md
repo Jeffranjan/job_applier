@@ -29,10 +29,10 @@ A multi-platform job search automation suite. It finds jobs that fit your profil
 **New platforms & features**
 - **Naukri automator** (`--naukri`): native 1-click apply that answers screening chatbots and forms from your profile (CTC, notice period, experience per skill, location…), detects Naukri's real daily-limit notice, and keeps one saved login per profile.
 - **Remote Radar** (`--remote-radar`): DevOps/Cloud/SRE jobs from 8 public job boards, keeping only roles open worldwide or to India. Supports `--sources`, `--title`, `--open` and `--k8s`, and writes a separate CSV per run type.
-- **Company Intel** (`--company-intel`): researches companies from YC, Wellfound and the job boards (merged per company) or from your own list, collecting founders with LinkedIn/X/GitHub, public emails, socials, funding mentions and open jobs.
+- **Company Intel** (`--company-intel`): researches companies from YC, Wellfound and the job boards (merged per company) or from your own list, collecting founders with LinkedIn/X/GitHub, public emails, socials, funding mentions, open jobs, plus **company & product information**: products and features, pricing, open-source projects, and an AI summary of what they build and how you fit.
 - **Kubernetes mode** (`--k8s`) for LinkedIn, Naukri and Remote Radar, with an "immediate joiner" line added to emails only in this mode.
 - **Multiple tracks per person:** e.g. `sidharth` (DevOps) and `sidharth_fullstack` (backend/Node.js/system design) sharing one history.
-- **Docker + CI/CD:** non-root Playwright image with Xvfb, a Compose stack with authenticated MongoDB, and GitHub Actions for lint, 125 tests, gitleaks, Trivy, a signed GHCR release, and Dependabot.
+- **Docker + CI/CD:** non-root Playwright image with Xvfb, a Compose stack with authenticated MongoDB, and GitHub Actions for lint, 133 tests, gitleaks, Trivy, a signed GHCR release, and Dependabot.
 - **MIT `LICENSE`** with ownership details.
 
 **Fixes that change behaviour**
@@ -86,7 +86,7 @@ A multi-platform job search automation suite. It finds jobs that fit your profil
 - **Native auto-apply with status tracking:** `applied`, `external_ats`, `ineligible`, `not_available`, `already_applied`, `failed` (retry with `--retry-failed`). Naukri detects its real daily-limit notice and stops cleanly.
 - **Deliverability:** RFC-compliant multipart emails, spam-word checks, DNS MX verification and human-like send delays. The duplicate guard is enforced inside the mailer and refuses to send if the send history can't be checked.
 - **Company Intel:** builds research profiles from open, official sources only. Emails are only those companies publish; nothing is guessed.
-- **Production-ready:** pinned dependencies, 125 tests, a multi-stage non-root Docker image with Xvfb, a Compose stack with authenticated MongoDB, and SHA-pinned GitHub Actions with gitleaks, Trivy, SBOM, provenance and cosign signing.
+- **Production-ready:** pinned dependencies, 133 tests, a multi-stage non-root Docker image with Xvfb, a Compose stack with authenticated MongoDB, and SHA-pinned GitHub Actions with gitleaks, Trivy, SBOM, provenance and cosign signing.
 
 ---
 
@@ -116,7 +116,7 @@ A multi-platform job search automation suite. It finds jobs that fit your profil
 ├── remote_radar/               # Remote job boards: feed fetchers, filters, CSV export, outreach
 ├── company_intel/              # Company research: sources, website resolver, extractors, enrichers
 │
-├── tests/                      # 125 hermetic tests (MongoDB-backed ones use a throwaway DB)
+├── tests/                      # 133 hermetic tests (MongoDB-backed ones use a throwaway DB)
 ├── Dockerfile  compose.yaml  docker/entrypoint.sh  .dockerignore
 ├── .github/workflows/          # ci.yml (lint/test/scan/build) · release.yml (GHCR + signing)
 ├── .github/dependabot.yml
@@ -630,9 +630,15 @@ For each company it collects:
 | **Public emails** (careers@, founders@, hello@…) | Only addresses the company publishes itself: website, schema.org, GitHub org. **Nothing is guessed.** Each is tagged role/personal/external with an MX (mail server) check |
 | Company socials | LinkedIn, X, GitHub, Instagram, YouTube, Facebook, Crunchbase, Wellfound links on the site |
 | **Open jobs** (filtered to your roles) | Official public job-board APIs: Greenhouse, Lever, Ashby (found from the careers page, or by trying the company's name) |
+| **Company profile**: tagline, overview, industries, stage, team size, HQ, founded | Homepage meta/Open Graph tags + schema.org + YC dataset |
+| **Products**: names, descriptions, key features | Product/features/platform pages (headings) + schema.org `Product`/`SoftwareApplication` |
+| **Pricing**: free tier, trial, open source, usage-based, plan names, price points, "contact sales" | The pricing page |
+| Product, pricing, docs and customers page links | Discovered on the site |
+| Open-source projects (stars, language) | GitHub public API (the org's most-starred repos) |
+| **AI summary**: one-liner, overview, products + key features, target customers, use cases, business & pricing model, tech keywords, and **how your profile fits** | Your AI chain (Bedrock → Gemini → Grok), told to use **only** the crawled material and leave unknowns empty. Turn off with `--no-ai` |
 | Funding / valuation | Funding the company mentions itself ("raised $20M Series A") + market cap from Wikidata (public companies). *There is no free source for private-startup valuations.* |
 
-Polite by design: obeys `robots.txt`, 1 request/second per site, at most 8 pages per site, identifies itself, and works in parallel across companies. Results are saved to MongoDB (`company_profiles`, one document per domain; website lookups are cached in `company_domain_cache`, and misses are retried after 3 days) and exported to `exports/company_intel_*.csv` (opens in Excel) + `.json`.
+Polite by design: obeys `robots.txt`, 1 request/second per site, at most 8 pages per site, identifies itself, and works in parallel across companies. Results are saved to MongoDB (`company_profiles`, one document per domain; website lookups are cached in `company_domain_cache`, and misses are retried after 3 days) and exported to `exports/company_intel_*.csv` (opens in Excel; includes `tagline`, `overview`, `products`, `key_features`, `pricing_model`, `plans`, `price_points`, `open_source`, `target_customers`, `use_cases`, `tech_keywords`, `candidate_fit`) + `.json` (full detail).
 
 ```powershell
 python main.py --company-intel --profile sidharth                          # 25 hiring YC infra/DevOps startups (remote/India)
@@ -646,11 +652,12 @@ python main.py --company-intel --profile sidharth --all-companies          # inc
 python main.py --company-intel --domain posthog.com --domain supabase.com  # specific companies
 python main.py --company-intel --domains-file companies.txt                # your own list (one domain per line)
 python main.py --company-intel --profile sidharth --refresh                # re-research ones done in the last 14 days
+python main.py --company-intel --profile sidharth --no-ai                  # skip the AI company & product summary
 python main.py --company-intel --status                                    # stored counts
 python main.py --company-intel --export-only                               # export everything stored
 ```
 
-Settings (optional, in your profile env): `CI_SOURCE` (yc/wellfound/boards/all), `CI_BOARDS`, `CI_BOARD_SEARCH_KEYWORDS`, `CI_COMPANY_KEYWORDS`, `CI_REGIONS`, `CI_LIMIT`, `CI_JOB_KEYWORDS`, `CI_MAX_TEAM_SIZE`, `CI_WORKERS`, `CI_MAX_PAGES_PER_SITE`, `CI_REFRESH_DAYS`, `CI_USE_WIKIDATA`, `CI_USE_GITHUB`, `GITHUB_TOKEN` (raises the GitHub API limit from 60 to 5,000 per hour).
+Settings (optional, in your profile env): `CI_SOURCE` (yc/wellfound/boards/all), `CI_BOARDS`, `CI_BOARD_SEARCH_KEYWORDS`, `CI_COMPANY_KEYWORDS`, `CI_REGIONS`, `CI_LIMIT`, `CI_JOB_KEYWORDS`, `CI_MAX_TEAM_SIZE`, `CI_WORKERS`, `CI_MAX_PAGES_PER_SITE`, `CI_REFRESH_DAYS`, `CI_USE_WIKIDATA`, `CI_USE_GITHUB`, `CI_AI_SUMMARY` (default `true`), and `GITHUB_TOKEN`. **Set a `GITHUB_TOKEN`** (a free personal access token with no scopes is enough): without it GitHub allows only 60 requests per hour, and with 2 per company (org + repos) the open-source/email lookups stop after ~30 companies.
 
 > Use the contacts responsibly: personalised, relevant outreach only. Respect each site's terms and data-protection laws (GDPR/DPDP). Company Intel doesn't send emails itself.
 
@@ -769,7 +776,7 @@ The image is a batch job, so schedule it with your OS:
 
 | Workflow | Trigger | What it does |
 |---|---|---|
-| **CI** (`.github/workflows/ci.yml`) | Push to `feature/**`, `fix/**`, PRs to `main`, manual | 1. **gitleaks** secret scan of the full history<br>2. **ruff** lint + **pytest** (125 tests, with a throwaway MongoDB service for the duplicate-email guard) on Python 3.12 & 3.13<br>3. **hadolint** Dockerfile lint<br>4. Image build (BuildKit + GitHub cache) + smoke tests: CLI starts, runs as non-root, Chromium launches headless & headed, **no secrets/personal files in the image**<br>5. **Trivy** CVE scan, uploaded to GitHub Security. Fails on fixable CRITICAL vulnerabilities. |
+| **CI** (`.github/workflows/ci.yml`) | Push to `feature/**`, `fix/**`, PRs to `main`, manual | 1. **gitleaks** secret scan of the full history<br>2. **ruff** lint + **pytest** (133 tests, with a throwaway MongoDB service for the duplicate-email guard) on Python 3.12 & 3.13<br>3. **hadolint** Dockerfile lint<br>4. Image build (BuildKit + GitHub cache) + smoke tests: CLI starts, runs as non-root, Chromium launches headless & headed, **no secrets/personal files in the image**<br>5. **Trivy** CVE scan, uploaded to GitHub Security. Fails on fixable CRITICAL vulnerabilities. |
 | **Release** (`.github/workflows/release.yml`) | Push to `main`, tags `v*.*.*`, manual | Runs CI as a gate, then builds and pushes to **GHCR** with tags (`latest`, `main`, `sha-xxxx`, semver), attaches **SBOM + SLSA provenance**, and **signs the image with cosign** (keyless, GitHub OIDC). |
 | **Dependabot** (`.github/dependabot.yml`) | Weekly | Grouped update PRs for pip, the Docker base image, Compose images and GitHub Actions |
 

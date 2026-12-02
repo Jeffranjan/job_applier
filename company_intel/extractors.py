@@ -276,6 +276,10 @@ _PAGE_HINTS = {
     "careers": ("careers", "jobs", "join", "work-with-us", "hiring", "open-roles", "positions"),
     "contact": ("contact", "get-in-touch", "support"),
     "press": ("press", "news", "blog/funding", "announcing"),
+    "product": ("product", "products", "platform", "features", "solutions", "how-it-works", "overview"),
+    "pricing": ("pricing", "plans", "price"),
+    "docs": ("docs", "documentation", "developers", "api-reference"),
+    "customers": ("customers", "case-studies", "case-study", "testimonials", "use-cases"),
 }
 
 
@@ -341,3 +345,129 @@ def extract_funding(text: str) -> dict:
     if v:
         valuation = {"amount": _amount(v.group(1), v.group(2)), "mention": re.sub(r"\s+", " ", v.group(0))[:120]}
     return {"rounds": rounds[:5], "valuation": valuation}
+
+
+# ── Company & product information ───────────────────────────
+_META_RE = re.compile(r"<meta\b[^>]*>", re.I)
+_ATTR_RE = re.compile(r'([a-zA-Z:_-]+)\s*=\s*(["\'])(.*?)\2', re.S)
+_TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.I | re.S)
+
+
+def extract_meta(html: str) -> dict:
+    """Title, tagline and description the company publishes in its page head (meta / Open Graph)."""
+    meta: dict[str, str] = {}
+    for tag in _META_RE.findall(html[:300_000]):
+        attrs = {k.lower(): html_lib.unescape(v).strip() for k, _q, v in _ATTR_RE.findall(tag)}
+        key = (attrs.get("name") or attrs.get("property") or "").lower()
+        if key and attrs.get("content"):
+            meta.setdefault(key, attrs["content"])
+    title = _TITLE_RE.search(html)
+    title_text = re.sub(r"\s+", " ", html_lib.unescape(title.group(1))).strip() if title else ""
+    description = meta.get("description") or meta.get("og:description") or meta.get("twitter:description") or ""
+    keywords = [k.strip() for k in meta.get("keywords", "").split(",") if k.strip()][:15]
+    return {k: v for k, v in {
+        "title": title_text[:200] or None,
+        "site_name": meta.get("og:site_name"),
+        "tagline": (meta.get("og:title") or title_text)[:200] or None,
+        "description": description[:600] or None,
+        "keywords": keywords or None,
+        "image": meta.get("og:image"),
+    }.items() if v}
+
+
+_PRODUCT_TYPES = ("Product", "SoftwareApplication", "WebApplication", "MobileApplication", "Service", "SoftwareSourceCode")
+
+
+def extract_jsonld_products(html: str) -> list[dict]:
+    """schema.org Product / SoftwareApplication entries the site publishes about its own products."""
+    products: list[dict] = []
+    for block in JSONLD_RE.findall(html):
+        try:
+            data = json.loads(html_lib.unescape(block.strip()))
+        except (ValueError, TypeError):
+            continue
+        for node in _walk(data):
+            types = node.get("@type")
+            types = types if isinstance(types, list) else [types]
+            if not any(t in _PRODUCT_TYPES for t in types if isinstance(t, str)) or not node.get("name"):
+                continue
+            offers = node.get("offers") or {}
+            offers = offers[0] if isinstance(offers, list) and offers else offers
+            price = offers.get("price") if isinstance(offers, dict) else None
+            item = {
+                "name": str(node.get("name")).strip()[:120],
+                "description": (str(node.get("description") or "").strip()[:400]) or None,
+                "category": node.get("applicationCategory") or node.get("category"),
+                "platform": node.get("operatingSystem"),
+                "price": f"{offers.get('priceCurrency', '')} {price}".strip() if price not in (None, "") else None,
+                "source": "schema.org",
+            }
+            if item["name"].lower() not in {p["name"].lower() for p in products}:
+                products.append({k: v for k, v in item.items() if v})
+    return products[:10]
+
+
+_HEADING_RE = re.compile(r"<h([23])[^>]*>(.*?)</h\1>", re.I | re.S)
+_GENERIC_HEADINGS = {
+    "features", "pricing", "faq", "faqs", "frequently asked questions", "customers", "testimonials", "blog",
+    "resources", "company", "about", "about us", "contact", "contact us", "get started", "sign up", "log in",
+    "login", "products", "product", "solutions", "integrations", "careers", "newsletter", "subscribe",
+    "trusted by", "our customers", "what our customers say", "footer", "menu", "navigation", "legal",
+    "privacy", "terms", "security", "documentation", "docs", "community", "support", "pricing plans",
+}
+
+
+def extract_features(html: str, limit: int = 12) -> list[str]:
+    """Short product/feature headings (h2/h3) from product or features pages."""
+    out: list[str] = []
+    for _lvl, raw in _HEADING_RE.findall(html):
+        text = re.sub(r"\s+", " ", html_to_text(raw)).strip(" :-–—|")
+        low = text.lower()
+        if not (3 <= len(text) <= 90) or low in _GENERIC_HEADINGS or len(text.split()) > 12:
+            continue
+        if re.fullmatch(r"[\W\d]+", text) or low.startswith(("©", "copyright")):
+            continue
+        if low not in {o.lower() for o in out}:
+            out.append(text)
+        if len(out) >= limit:
+            break
+    return out
+
+
+_PRICE_RE = re.compile(r"(?:\$|€|£|₹|USD\s?)\s?(\d{1,5}(?:[.,]\d{1,2})?)\s*(?:/|per)\s*(month|mo|year|yr|user|seat|host|node)", re.I)
+_PLAN_RE = re.compile(r"\b(free|hobby|starter|basic|developer|pro|professional|team|teams|business|growth|scale|"
+                      r"premium|plus|enterprise|startup)\s+(?:plan|tier|edition)?\b", re.I)
+
+
+def extract_pricing(text: str) -> dict:
+    """Pricing model signals from a pricing page: free tier / trial / open source / plan names / price points."""
+    low = text.lower()
+    signals = {
+        "free_tier": bool(re.search(r"\bfree (?:plan|tier|forever)\b|\bfree to (?:start|use)\b|\$0\b|\bstart for free\b", low)),
+        "free_trial": bool(re.search(r"\bfree trial\b|\b\d{1,2}-day trial\b|\btrial for \d", low)),
+        "open_source": bool(re.search(r"\bopen[- ]source\b|\bself[- ]host(?:ed|ing)?\b", low)),
+        "contact_sales": bool(re.search(r"\bcontact (?:sales|us)\b|\btalk to sales\b|\bcustom pricing\b|\brequest a quote\b", low)),
+        "usage_based": bool(re.search(r"\bpay as you go\b|\busage[- ]based\b|\bper (?:request|gb|hour|minute|event|api call)\b", low)),
+    }
+    plans: list[str] = []
+    for m in _PLAN_RE.finditer(text):
+        name = m.group(1).title()
+        if name not in plans:
+            plans.append(name)
+    prices = []
+    for amount, period in _PRICE_RE.findall(text):
+        p = f"${amount}/{period.lower()}"
+        if p not in prices:
+            prices.append(p)
+    model = []
+    if signals["free_tier"]:
+        model.append("freemium")
+    if signals["open_source"]:
+        model.append("open source")
+    if signals["usage_based"]:
+        model.append("usage-based")
+    if prices or plans:
+        model.append("subscription")
+    if signals["contact_sales"]:
+        model.append("enterprise sales")
+    return {**signals, "plans": plans[:8], "price_points": prices[:8], "model": model}
