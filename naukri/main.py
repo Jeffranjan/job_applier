@@ -334,6 +334,15 @@ def run_pipeline(args=None):
     else:
         print_step(5, "VERIFY RECIPIENT EMAILS (DNS & MX)")
         pending_emails = db.get_pending_emails(Config.EMAIL_COOLDOWN_DAYS)
+        # Never email an address already emailed by ANY platform/profile
+        if pending_emails:
+            from mailer.sent_registry import SentRegistry
+            _registry = SentRegistry(BaseConfig.MONGO_URI, [BaseConfig.MONGO_DB])
+            _repaired = _registry.mark_extracted_as_sent()
+            pending_emails, _dups = _registry.filter_unsent(pending_emails)
+            _registry.close()
+            if _dups or _repaired:
+                print(f"[Email] 🛡️  Skipped {_dups} already-emailed address(es) (marked {_repaired} stale record(s) as sent)")
         if Config.KUBERNETES_MODE:
             before = len(pending_emails)
             pending_emails = [e for e in pending_emails
@@ -367,7 +376,7 @@ def run_pipeline(args=None):
                     verified = []
                 else:
                     from mailer.smtp_handler import SMTPHandler
-                    mailer = SMTPHandler()
+                    mailer = SMTPHandler(source="naukri")
             for idx, item in enumerate(verified, 1):
                 to, company = item["email"], item.get("company", "")
                 role = item.get("title", "") or Config.YOUR_ROLE
@@ -378,6 +387,9 @@ def run_pipeline(args=None):
                     print(f"[DryRun] {body[:220].replace(chr(10), ' ')}...")
                     continue
                 res = mailer.send_email(to, subject, body)
+                if res.get("status") == "skipped_duplicate":
+                    db.emails.update_one({"email": to}, {"$set": {"status": "sent"}})
+                    continue
                 if res.get("status") == "sent":
                     db.log_sent_email(to, subject, company)
                     emails_sent_count += 1

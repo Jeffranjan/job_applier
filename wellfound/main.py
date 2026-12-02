@@ -104,36 +104,25 @@ def print_scrape_only_banner():
 └─────────────────────────────────────────────────────┘""")
 
 
+def desired_title_keywords() -> list[str]:
+    """WF_TITLE_KEYWORDS from the profile, or words derived from the role pages you scrape."""
+    from wellfound.role_filter import title_keywords_from_slugs
+    return Config.TITLE_KEYWORDS or title_keywords_from_slugs(Config.ROLE_SLUGS)
+
+
 def is_job_relevant(job: dict) -> tuple[bool, str]:
     """
-    Filter job by keyword relevance, experience range, and remote preference.
-    Returns (is_relevant, reason).
+    Is this one of YOUR roles? Decided by the job TITLE (desired role words, no seniority /
+    non-engineering words), experience and remote preference. Returns (is_relevant, reason).
     """
-    text = (
-        (job.get("title") or "") + " " +
-        (job.get("description") or "") + " " +
-        (job.get("location") or "")
-    ).lower()
-
-    # Remote enforcement when profile targets remote roles
-    if Config.LOCATION_SLUG.lower() in ("remote", "worldwide_remote"):
-        is_remote = bool(job.get("remote", False)) or any(
-            w in text for w in ["remote", "work from home", "wfh", "anywhere", "distributed", "telecommute", "virtual"]
-        )
-        if not is_remote:
-            return False, "Not flagged as remote"
-
-    # Keyword check
-    matched = [kw for kw in Config.TARGET_ROLE_KEYWORDS if kw.lower() in text]
-    if not matched:
-        return False, "No target keywords matched"
-
-    # Experience check
-    min_exp = job.get("min_exp", 0)
-    if min_exp > Config.MAX_TARGET_EXPERIENCE:
-        return False, f"Min exp {min_exp}y > target {Config.MAX_TARGET_EXPERIENCE}y"
-
-    return True, f"Matched: {matched[:3]}"
+    from wellfound.role_filter import is_desired_job
+    return is_desired_job(
+        job,
+        title_keywords=desired_title_keywords(),
+        exclude=Config.EXCLUDE_TITLE_KEYWORDS,
+        max_experience=Config.MAX_TARGET_EXPERIENCE,
+        remote_only=Config.LOCATION_SLUG.lower() in ("remote", "worldwide_remote"),
+    )
 
 
 # ── Status Inspection ─────────────────────────────────────────────
@@ -166,6 +155,8 @@ def print_status_report(cooldown_days: int = 30):
     print(f"  🗄️ Target Database           : {Config.MONGO_DB}")
     print(f"  📄 Resume Path               : {Config.RESUME_PATH}")
     print(f"  🎯 Target Role Slugs         : {', '.join(Config.ROLE_SLUGS[:4])} ({len(Config.ROLE_SLUGS)} total)")
+    titles = desired_title_keywords()
+    print(f"  🏷️  Desired Job Titles        : {', '.join(titles[:8])}{'…' if len(titles) > 8 else ''} ({len(titles)})")
     print("  ──────────────────────────────────────────")
     print(f"  📦 Total Scraped Jobs in DB  : {stats['total_jobs_scraped']}")
     print(f"  📋 Total History Records      : {stats['total_applied']}")
@@ -173,7 +164,7 @@ def print_status_report(cooldown_days: int = 30):
         print(f"     • {st:<18}: {count}")
     print("  ──────────────────────────────────────────")
     print(f"  ⚡ Unapplied Jobs in Backlog : {len(unapplied)}")
-    print(f"  🎯 Matching Profile Keywords : {len(relevant)}")
+    print(f"  🎯 Your Roles (will apply)   : {len(relevant)}")
     print(f"  📧 Recruiter Emails Stored   : {stats['total_emails_found']}")
     print(f"  📤 Cold Emails Sent          : {stats['total_emails_sent']}")
 
@@ -291,6 +282,10 @@ def run_pipeline(args=None):
     # Load profile overrides if provided
     if getattr(args, "profile", None):
         Config.load_profile(args.profile)
+    # The shared mailer / AI writer read the root Config (sender, signature, pitch, Mongo URI):
+    # load the SAME profile there, otherwise emails would go out with the default .env identity.
+    from config import Config as BaseConfig
+    BaseConfig.load(getattr(args, "profile", None))
 
     cooldown_days = args.cooldown if getattr(args, "cooldown", None) is not None else Config.APPLY_COOLDOWN_DAYS
     max_applies = args.limit if getattr(args, "limit", None) is not None else Config.MAX_APPLIES_PER_DAY
@@ -384,6 +379,12 @@ def run_pipeline(args=None):
             print("[Pipeline] ⚠️  No jobs scraped — falling back to MongoDB backlog...")
             all_jobs = list(db.jobs.find({}))
         else:
+            # Keep only YOUR roles (unless --all-roles): unwanted posts are never saved or applied to
+            if not all_roles:
+                scraped_total = len(all_jobs)
+                all_jobs = [j for j in all_jobs if is_job_relevant(j)[0]]
+                print(f"[Filter] 🎯 {len(all_jobs)}/{scraped_total} scraped jobs are your roles "
+                      f"({', '.join(desired_title_keywords()[:6])}…) — only these are saved")
             new_jobs = sum(1 for j in all_jobs if db.save_job(j))
             print(f"[Pipeline] 💾 {new_jobs} new jobs saved ({len(all_jobs) - new_jobs} duplicates)")
 
@@ -564,8 +565,20 @@ def run_pipeline(args=None):
     print_step(5, "VERIFY RECIPIENT EMAILS (DNS & MX RECORDS)")
     pending_emails = db.get_pending_emails(Config.EMAIL_COOLDOWN_DAYS)
 
+    # Never email an address already emailed by ANY platform/profile (checks every relevant DB)
+    if pending_emails:
+        from config import Config as BaseConfig
+        from mailer.sent_registry import SentRegistry
+        registry = SentRegistry(BaseConfig.MONGO_URI, [BaseConfig.MONGO_DB, Config.MONGO_DB])
+        repaired = registry.mark_extracted_as_sent()
+        pending_emails, dup_count = registry.filter_unsent(pending_emails)
+        registry.close()
+        if dup_count or repaired:
+            print(f"[Pipeline] 🛡️  Skipped {dup_count} already-emailed address(es) "
+                  f"(marked {repaired} stale record(s) as sent)")
+
     if not pending_emails:
-        print(f"[Pipeline] ✅ No new emails to send (all on {Config.EMAIL_COOLDOWN_DAYS}-day cooldown)")
+        print("[Pipeline] ✅ No new emails to send (every saved recruiter was already emailed)")
         _print_summary(start_time, all_jobs, apply_results, [], 0, db)
         db.close()
         return
@@ -586,7 +599,10 @@ def run_pipeline(args=None):
     print_step(6, f"GENERATE EMAILS WITH AI ({Config.OLLAMA_MODEL.upper()})")
     to_send    = verified[:Config.MAX_EMAILS_PER_DAY]
     sent_count = 0
-    mailer     = SMTPHandler()
+    mailer     = SMTPHandler(source="wellfound", extra_dbs=[Config.MONGO_DB])
+    if mailer.registry is None:
+        print("[Pipeline] ❌ Duplicate guard unavailable (MongoDB) — not sending to avoid repeat emails.")
+        to_send = []
 
     for i, rec in enumerate(to_send, 1):
         email   = rec["email"]
@@ -608,6 +624,9 @@ def run_pipeline(args=None):
             db.log_sent_email(email, subject, company)
             sent_count += 1
             print(f"[Mailer] ✅ Sent → {email}")
+        elif result.get("status") == "skipped_duplicate":
+            db.emails.update_one({"email": email}, {"$set": {"status": "sent"}})
+            continue
         else:
             print(f"[Mailer] ❌ Failed → {email} | {result.get('error', '')}")
 

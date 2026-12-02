@@ -60,6 +60,11 @@ class WellfoundConfig:
         "mlops,llmops,machine learning,langchain,rag,vector database"
     )
 
+    # Job TITLE must contain one of these (whole words). Empty → derived from ROLE_SLUGS.
+    TITLE_KEYWORDS: list[str] = _list("WF_TITLE_KEYWORDS", "")
+    # Titles containing these are never applied to (added to the built-in seniority / non-engineering list)
+    EXCLUDE_TITLE_KEYWORDS: list[str] = _list("WF_EXCLUDE_TITLE_KEYWORDS", "") or _list("EXCLUDE_TITLE_KEYWORDS", "")
+
     # ── Pipeline Mode ────────────────────────────────────────────
     # true  = Full: scrape → filter → auto-apply + email → send
     # false = Backlog mode: skip scraping → apply to saved jobs in MongoDB → AI email
@@ -188,6 +193,11 @@ class WellfoundConfig:
             cls.PASSWORD = str(vals["WELLFOUND_PASSWORD"]).strip()
         if vals.get("WELLFOUND_ROLE_SLUGS"):
             cls.ROLE_SLUGS = [x.strip() for x in str(vals["WELLFOUND_ROLE_SLUGS"]).split(",") if x.strip()]
+        if vals.get("WF_TITLE_KEYWORDS"):
+            cls.TITLE_KEYWORDS = [x.strip() for x in str(vals["WF_TITLE_KEYWORDS"]).split(",") if x.strip()]
+        excl = vals.get("WF_EXCLUDE_TITLE_KEYWORDS") or vals.get("EXCLUDE_TITLE_KEYWORDS")
+        if excl:
+            cls.EXCLUDE_TITLE_KEYWORDS = [x.strip() for x in str(excl).split(",") if x.strip()]
         if vals.get("WELLFOUND_LOCATION"):
             cls.LOCATION_SLUG = str(vals["WELLFOUND_LOCATION"]).strip()
         if vals.get("MONGO_DB"):

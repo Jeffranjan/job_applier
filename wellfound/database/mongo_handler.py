@@ -139,7 +139,8 @@ class WellfoundMongoHandler:
                 {"sent_at": {"$gte": cutoff}}, {"email": 1}
             )
         )
-        query = {}
+        # Only leads never emailed (status "sent"/"invalid"/"bounced" are excluded permanently)
+        query = {"status": {"$nin": ["sent", "replied", "invalid", "invalid_mx", "bounced"]}}
         if recently_sent:
             query["email"] = {"$nin": list(recently_sent)}
         return list(self.emails.find(query))
@@ -154,6 +155,11 @@ class WellfoundMongoHandler:
                 "sent_at": datetime.utcnow(),
                 "source":  "wellfound",
             })
+            # Mark the saved lead as sent so it is never queued again
+            self.emails.update_one(
+                {"email": email},
+                {"$set": {"status": "sent", "last_sent_at": datetime.utcnow()}},
+            )
         except Exception as e:
             print(f"[WF MongoDB] log_sent_email error: {e}")
 

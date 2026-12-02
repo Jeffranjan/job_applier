@@ -134,6 +134,22 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Remote Radar: only these job boards, comma-separated (himalayas, remotive, jobicy, remoteok, "
              "hn_hiring, weworkremotely, workingnomads, arbeitnow)",
     )
+    # ── Company Intel ──────────────────────────────────────
+    parser.add_argument(
+        "--company-intel",
+        dest="company_intel",
+        action="store_true",
+        help="Research companies: founders + socials, public emails, funding, open jobs (YC open data or your domains)",
+    )
+    parser.add_argument("--source", choices=["yc", "wellfound", "boards", "all"], default=None,
+                        help="Company Intel: where companies come from (yc, wellfound, boards = Himalayas/WWR/…, all)")
+    parser.add_argument("--domain", action="append", help="Company Intel: research this domain (repeatable)")
+    parser.add_argument("--domains-file", type=str, default=None, help="Company Intel: file with one domain per line")
+    parser.add_argument("--regions", type=str, default=None, help="Company Intel: YC regions, e.g. Remote,India")
+    parser.add_argument("--keywords", type=str, default=None, help="Company Intel: YC tag keywords, e.g. devops,infrastructure")
+    parser.add_argument("--all-companies", action="store_true", help="Company Intel: include YC companies not hiring")
+    parser.add_argument("--refresh", action="store_true", help="Company Intel: re-research recently researched companies")
+    parser.add_argument("--export-only", action="store_true", help="Company Intel: export all stored companies and exit")
     parser.add_argument(
         "--apply-only", "--unapplied", "--backlog-only",
         dest="apply_only",
@@ -368,6 +384,17 @@ def run_pipeline(scrape_only: bool = False):
         ]
         print(f"[Pipeline] ☸️  Kubernetes filter: {len(pending_emails)}/{before} pending email(s) are Kubernetes roles")
 
+    # Never email an address that was already emailed by ANY platform/profile (before spending AI calls)
+    if pending_emails:
+        from mailer.sent_registry import SentRegistry
+        registry = SentRegistry(Config.MONGO_URI, [Config.MONGO_DB])
+        repaired = registry.mark_extracted_as_sent()
+        pending_emails, dup_count = registry.filter_unsent(pending_emails)
+        registry.close()
+        if dup_count or repaired:
+            print(f"[Pipeline] 🛡️  Skipped {dup_count} already-emailed address(es) "
+                  f"(marked {repaired} stale record(s) as sent)")
+
     if not pending_emails:
         print("[Pipeline] ✅ No unsent pending emails to process.")
         db.close()
@@ -463,7 +490,11 @@ def run_pipeline(scrape_only: bool = False):
     else:
         print_step(7, "SEND EMAILS VIA SMTP")
 
-        mailer = SMTPHandler()
+        mailer = SMTPHandler(source="linkedin")
+        if mailer.registry is None:
+            print("[Pipeline] ❌ Duplicate guard unavailable (MongoDB) — not sending to avoid repeat emails.")
+            db.close()
+            return
 
         # Test connection first
         if not mailer.test_connection():
@@ -483,6 +514,9 @@ def run_pipeline(scrape_only: bool = False):
                     post_url=result.get("post_url", ""),
                     company=result.get("company", ""),
                 )
+            elif result["status"] == "skipped_duplicate":
+                # Only the saved lead — never touch sent_emails (would overwrite e.g. "replied")
+                db.emails.update_one({"email": result["email"].lower().strip()}, {"$set": {"status": "sent"}})
             elif result["status"] == "failed":
                 if result.get("permanent_failure"):
                     db.update_email_status(result["email"], "bounced")
@@ -537,7 +571,7 @@ if __name__ == "__main__":
     args = parse_args()
 
     platforms = [n for n, on in (("--naukri", args.naukri), ("--remote-radar", args.remote_radar),
-                                 ("--wellfound", args.wellfound)) if on]
+                                 ("--wellfound", args.wellfound), ("--company-intel", args.company_intel)) if on]
     if len(platforms) > 1:
         print(f"[CLI ERROR] Pick one platform per run, got: {' '.join(platforms)}")
         sys.exit(2)
@@ -550,6 +584,10 @@ if __name__ == "__main__":
     if args.remote_radar:
         from remote_radar.main import run_pipeline as run_remote_radar_pipeline
         run_remote_radar_pipeline(args)
+        sys.exit(0)
+    if args.company_intel:
+        from company_intel.main import run_pipeline as run_company_intel_pipeline
+        run_company_intel_pipeline(args)
         sys.exit(0)
     if args.wellfound or args.apply_only:
         from wellfound.main import run_pipeline as run_wellfound_pipeline
