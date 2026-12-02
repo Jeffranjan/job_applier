@@ -294,25 +294,42 @@ def generate_ai_screening_answer(question: str, candidate: dict, job: dict, **_i
         return _word_based_screening_answer(clean_q, candidate, job)
 
     try:
+        from ai.guardrails import UNTRUSTED_NOTE, fence, neutralize
         from ai.llm_handler import generate_text
         prompt = (
             f"You are filling a job application screening form for {candidate.get('name', 'the candidate')}.\n"
             "Use ONLY the facts below. Never invent employers, numbers, or skills not listed.\n\n"
             f"[CANDIDATE FACTS]\n{_build_knowledge_base(candidate)}\n\n"
-            f"Job: '{job.get('title', '')}' at '{job.get('company', '')}'\n"
-            f"Question: \"{clean_q}\"\n\n"
+            f"Job: '{neutralize(job.get('title', ''), 120)}' at '{neutralize(job.get('company', ''), 80)}'\n"
+            f"Screening question from the employer's form:\n{fence('question', clean_q, 400)}\n\n"
+            f"{UNTRUSTED_NOTE}\n"
             "Rules: if it asks for a number, output ONLY the number. Yes/No questions start with Yes or No. "
             "Max 25 words. Return ONLY the answer text."
         )
         answer = generate_text(prompt, max_tokens=60, temperature=0.2)
         if answer:
             answer = answer.strip().strip('"').strip("'").splitlines()[0].strip()
-            bad = ["knowledge base", "not provided", "not mentioned", "not available", "not specified", "unknown", "as an ai"]
-            if answer and not any(b in answer.lower() for b in bad):
+            if screening_answer_is_safe(answer, candidate):
                 return answer
     except Exception:
         pass
     return _word_based_screening_answer(clean_q, candidate, job)
+
+
+def screening_answer_is_safe(answer: str, candidate: dict) -> bool:
+    """Guardrails before an AI answer is typed into an employer's form."""
+    from ai.guardrails import output_problems
+    bad = ["knowledge base", "not provided", "not mentioned", "not available", "not specified", "unknown",
+           "candidate facts"]
+    if not answer or any(b in answer.lower() for b in bad):
+        return False
+    # The candidate's own contact details may be given; nothing else that looks like a link/email/phone.
+    own = tuple(str(v) for v in (candidate or {}).values() if isinstance(v, str) and len(v) >= 6)
+    problems = output_problems(answer, min_words=1, max_words=30, allowed_values=own)
+    if problems:
+        print(f"[Naukri] 🛡️  Guardrail rejected AI answer ({'; '.join(problems)}) — using profile answer")
+        return False
+    return True
 
 
 def _js_click_el(page: Page, element) -> None:

@@ -116,3 +116,25 @@ def test_smtp_handler_refuses_duplicates_without_connecting(test_db, monkeypatch
     monkeypatch.setattr(handler, "_connect", no_network)
     result = handler.send_email("DONE@corp.com", "subject", "body")
     assert result["status"] == "skipped_duplicate"
+
+
+def test_outreach_claim_is_atomic_on_real_mongodb(test_db):
+    from datetime import datetime, timedelta, timezone
+
+    from company_intel.outreach import OutreachStore
+
+    db, _name = test_db
+    store = OutreachStore(db)
+    store.save("acme.dev", status="drafted", email="careers@acme.dev")
+    assert store.claim("acme.dev", "run-A") is True           # first run wins
+    assert store.claim("acme.dev", "run-B") is False          # second run (other profile) is refused
+    store.save("acme.dev", status="sent")
+    assert store.claim("acme.dev", "run-C") is False          # never again once sent
+    # a crashed run's claim goes stale and can be retaken
+    store.save("beta.io", status="drafted")
+    assert store.claim("beta.io", "run-A")
+    db["company_outreach"].update_one({"domain": "beta.io"},
+                                      {"$set": {"claimed_at": datetime.now(timezone.utc) - timedelta(hours=1)}})
+    assert store.claim("beta.io", "run-B") is True
+    store.save("gone.io", status="bounced")
+    assert store.claim("gone.io", "run-A") is False           # bounced addresses are never retried

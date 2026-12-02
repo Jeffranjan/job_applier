@@ -1,0 +1,188 @@
+"""
+Multi-person safety: every module must follow the ACTIVE profile.
+  · a named profile never inherits the default person's root .env (identity, logins, keywords)
+  · a profile that sets no module keywords gets defaults derived from ITS OWN role, not DevOps
+  · company records shared between tracks never leak one profile's AI "fit" or job matches into another
+Uses temporary .env / profile files only.
+"""
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+import config as config_mod
+from config import Config
+
+ROOT = Path(__file__).resolve().parent.parent
+
+ROOT_ENV = """
+YOUR_NAME=Root Person
+YOUR_ROLE=DevOps & Cloud Engineer
+SMTP_EMAIL=root.person@example.com
+SMTP_PASSWORD=rootpassword123
+YOUR_MOBILE=+91 90000 00000
+NAUKRI_EMAIL=root.naukri@example.com
+NAUKRI_PASSWORD=rootnaukri123
+NAUKRI_KEYWORDS=devops engineer,sre
+RR_SEARCH_KEYWORDS=devops,kubernetes
+MONGO_DB=root_db
+"""
+NEW_PERSON = """
+YOUR_NAME=New Person
+YOUR_ROLE=Business & Data Analyst | Customer Operations & Support Specialist | Remote (B.Tech)
+TARGET_ROLE_KEYWORDS=remote,work from home,customer support,customer success,sql,excel
+SMTP_EMAIL=new.person@example.com
+"""
+
+
+@pytest.fixture
+def new_person(tmp_path):
+    (tmp_path / ".env").write_text(ROOT_ENV, encoding="utf-8")
+    prof = tmp_path / "profiles" / "newperson"
+    prof.mkdir(parents=True)
+    (prof / "profile.env").write_text(NEW_PERSON, encoding="utf-8")
+    saved = (config_mod.ROOT_ENV_PATH, config_mod.PROFILES_DIR)
+    config_mod.ROOT_ENV_PATH = str(tmp_path / ".env")
+    config_mod.PROFILES_DIR = str(tmp_path / "profiles")
+    try:
+        Config.load("newperson")
+        yield Config
+    finally:
+        config_mod.ROOT_ENV_PATH, config_mod.PROFILES_DIR = saved
+        Config.load()
+        # module configs loaded by the tests go back to the real default profile too
+        from company_intel.config import CompanyIntelConfig
+        from naukri.config import NaukriConfig
+        from remote_radar.config import RemoteRadarConfig
+        for cfg in (NaukriConfig, RemoteRadarConfig, CompanyIntelConfig):
+            cfg.load()
+
+
+def test_new_profile_without_target_keywords_derives_them_from_role(new_person, tmp_path):
+    prof = Path(config_mod.PROFILES_DIR) / "analyst2"
+    prof.mkdir()
+    (prof / "profile.env").write_text("YOUR_NAME=A\nYOUR_ROLE=Data Analyst | Remote\n", encoding="utf-8")
+    Config.load("analyst2")
+    assert Config.TARGET_ROLE_KEYWORDS == ["data analyst"]
+    assert "devops" not in Config.search_terms()
+
+
+def test_wellfound_devops_profile_without_slugs_never_gets_root_slugs(new_person):
+    from wellfound.config import WellfoundConfig as W
+
+    prof = Path(config_mod.PROFILES_DIR) / "ops2"
+    prof.mkdir()
+    (prof / "profile.env").write_text("YOUR_NAME=B\nYOUR_ROLE=DevOps Engineer\n", encoding="utf-8")
+    saved = {k: v for k, v in vars(W).items() if k.isupper() or k == "PROFILE_NAME"}
+    try:
+        W.ROLE_SLUGS = ["root-person-only-slug"]          # what a root .env value would have set
+        W.load_profile("ops2")
+        assert "root-person-only-slug" not in W.ROLE_SLUGS
+        assert "devops-engineer" in W.ROLE_SLUGS
+    finally:
+        for k, v in saved.items():
+            setattr(W, k, v)
+
+
+# ── identity & logins never come from another person ─────────
+def test_named_profile_never_inherits_root_identity(new_person):
+    c = new_person
+    assert c.YOUR_NAME == "New Person"
+    assert c.SMTP_EMAIL == "new.person@example.com"
+    assert c.SMTP_PASSWORD == ""                  # not the root person's password
+    assert c.YOUR_MOBILE == ""                    # not the root person's phone
+    assert c.MONGO_DB == "job_applier_newperson"  # own database → own send history
+    assert c.profile_setting("NAUKRI_EMAIL") == ""
+    assert c.profile_setting("NAUKRI_PASSWORD") == ""
+
+
+def test_naukri_and_remote_radar_use_own_role_not_root_devops(new_person):
+    from naukri.config import NaukriConfig
+    from remote_radar.config import RemoteRadarConfig
+
+    NaukriConfig.load("newperson")
+    RemoteRadarConfig.load("newperson")
+    assert NaukriConfig.EMAIL == "" and NaukriConfig.PASSWORD == ""
+    assert "devops engineer" not in NaukriConfig.KEYWORDS
+    assert "data analyst" in NaukriConfig.KEYWORDS
+    assert "devops" not in RemoteRadarConfig.SEARCH_KEYWORDS
+    assert "data analyst" in RemoteRadarConfig.TITLE_KEYWORDS
+    # the default AI/data exclusion list must not block the person's own field
+    assert "data analyst" not in RemoteRadarConfig.EXCLUDE_TITLE_KEYWORDS
+    assert "machine learning" in RemoteRadarConfig.EXCLUDE_TITLE_KEYWORDS
+
+
+def test_company_intel_uses_own_role(new_person):
+    from company_intel.config import CompanyIntelConfig
+
+    CompanyIntelConfig.load("newperson")
+    assert CompanyIntelConfig.COMPANY_KEYWORDS == []          # no DevOps industry filter
+    assert "devops" not in CompanyIntelConfig.JOB_KEYWORDS
+    assert "customer support" in CompanyIntelConfig.JOB_KEYWORDS
+    assert "devops" not in CompanyIntelConfig.BOARD_SEARCH_KEYWORDS
+
+
+def test_wellfound_profile_takes_identity_from_profile_only(new_person):
+    from wellfound.config import WellfoundConfig as W
+
+    saved = {k: v for k, v in vars(W).items() if k.isupper() or k == "PROFILE_NAME"}
+    try:
+        W.load_profile("newperson")
+        assert W.YOUR_NAME == "New Person"
+        assert W.SMTP_EMAIL == "new.person@example.com"
+        assert W.SMTP_PASSWORD == "" and W.YOUR_MOBILE == ""
+        assert W.MONGO_DB == "job_applier_newperson"
+        assert "data-analyst" in W.ROLE_SLUGS and "devops-engineer" not in W.ROLE_SLUGS
+    finally:
+        for k, v in saved.items():
+            setattr(W, k, v)
+
+
+# ── role derivation ───────────────────────────────────────────
+def test_role_phrases_and_track(monkeypatch):
+    monkeypatch.setattr(Config, "YOUR_ROLE", "Business & Data Analyst | Customer Operations & Support Specialist")
+    assert Config.role_phrases() == ["business analyst", "data analyst", "customer operations specialist",
+                                     "support specialist"]
+    assert not Config.is_devops_track()
+    monkeypatch.setattr(Config, "YOUR_ROLE", "DevOps & Cloud Engineer | Platform & AI/MLOps Infrastructure")
+    assert Config.is_devops_track()
+    monkeypatch.setattr(Config, "YOUR_ROLE", "Backend & Cloud Engineer | Node.js, Distributed Systems")
+    assert not Config.is_devops_track()           # primary role decides, not a secondary word
+    for not_devops in ("Salesforce Cloud Consultant", "Platform Product Manager", "Cloud Sales Executive"):
+        monkeypatch.setattr(Config, "YOUR_ROLE", not_devops)
+        assert not Config.is_devops_track(), not_devops
+    for devops in ("Site Reliability Engineer", "Cloud Architect", "Kubernetes Administrator", "SRE"):
+        monkeypatch.setattr(Config, "YOUR_ROLE", devops)
+        assert Config.is_devops_track(), devops
+
+
+# ── load_dotenv must never leak the root person into os.environ ──
+def test_importing_wellfound_config_does_not_touch_os_environ():
+    code = ("import os, sys; sys.path.insert(0, r'%s'); before = set(os.environ); "
+            "import wellfound.config; print(sorted(set(os.environ) - before))") % ROOT
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, cwd=ROOT,
+                         env={k: v for k, v in os.environ.items() if k in ("PATH", "SYSTEMROOT", "TEMP", "TMP")})
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.strip().splitlines()[-1] == "[]"
+
+
+# ── shared company records: per-profile parts are re-derived ──
+def test_outreach_drops_other_profiles_fit_and_rematches_jobs():
+    from types import SimpleNamespace
+
+    from company_intel.outreach import for_active_profile
+
+    cfg = SimpleNamespace(PROFILE_NAME="sidharth_fullstack", JOB_KEYWORDS=["backend engineer"], MAX_JOB_EXPERIENCE=3)
+    rec = {"domain": "acme.dev",
+           "jobs": [{"title": "Backend Engineer"}, {"title": "DevOps Engineer"}],
+           "relevant_jobs": [{"title": "DevOps Engineer"}],                    # matched for another profile
+           "ai_summary": {"one_liner": "x", "candidate_fit": "A DevOps engineer fits", "candidate_profile": "sidharth"}}
+    out = for_active_profile([rec], cfg)[0]
+    assert [j["title"] for j in out["relevant_jobs"]] == ["Backend Engineer"]
+    assert "candidate_fit" not in out["ai_summary"]
+    assert rec["ai_summary"]["candidate_fit"]                                  # stored record untouched
+    own = dict(rec, ai_summary=dict(rec["ai_summary"], candidate_profile="sidharth_fullstack"))
+    assert for_active_profile([own], cfg)[0]["ai_summary"]["candidate_fit"]

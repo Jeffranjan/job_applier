@@ -296,6 +296,8 @@ def research_company(company: dict, client, cfg) -> dict:
             summary = None
             profile["errors"].append(f"ai summary: {err}")
         if summary:
+            # candidate_fit is written for THIS profile's role; other profiles sharing the DB must not reuse it
+            summary["candidate_profile"] = getattr(cfg, "PROFILE_NAME", "default")
             profile["ai_summary"] = summary
             profile["description"] = profile["description"] or summary.get("one_liner")
 

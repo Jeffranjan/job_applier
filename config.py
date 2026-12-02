@@ -11,8 +11,13 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 ROOT_ENV_PATH = os.path.join(BASE_DIR, ".env")
 PROFILES_DIR = os.path.join(BASE_DIR, "profiles")
 
-# Snapshot shell-exported env vars before reading .env files so shell overrides still win
-_INITIAL_SHELL_ENV = dict(os.environ)
+# Snapshot shell-exported env vars before reading .env files so shell overrides still win.
+# A value identical to the root .env is NOT a shell override: it was copied into os.environ by some
+# load_dotenv() call, and treating it as one would push the root (default person's) data over a
+# named profile — e.g. sending as the wrong person.
+_ROOT_FILE_VALS = dotenv_values(ROOT_ENV_PATH) if os.path.isfile(ROOT_ENV_PATH) else {}
+_INITIAL_SHELL_ENV = {k: v for k, v in os.environ.items()
+                      if not (k in _ROOT_FILE_VALS and (_ROOT_FILE_VALS[k] or "") == v)}
 
 
 def list_available_profiles() -> list[str]:
@@ -52,6 +57,7 @@ class Config:
     YOUR_EDUCATION: str = ""
     YOUR_LOCATION: str = ""
     YOUR_VALUE_PROPOSITION: str = ""
+    YOUR_PROJECTS: str = ""            # "Name: what you built & impact; Name2: ..." (used in AI outreach)
     YOUR_NOTICE_PERIOD: str = ""
 
     # ─── SCREENING / JOB-FORM ANSWERS (Naukri & other apply forms) ───
@@ -138,6 +144,7 @@ class Config:
 
         env = {**root_vals, **profile_vals, **_INITIAL_SHELL_ENV}
         cls._ENV = env
+        cls._PROFILE_VALS = profile_vals
 
         def get(key: str, default: str = "") -> str:
             val = env.get(key)
@@ -174,6 +181,7 @@ class Config:
         cls.YOUR_EDUCATION = get_personal("YOUR_EDUCATION", "").strip()
         cls.YOUR_LOCATION = get_personal("YOUR_LOCATION", "").strip()
         cls.YOUR_VALUE_PROPOSITION = get_personal("YOUR_VALUE_PROPOSITION", "").strip()
+        cls.YOUR_PROJECTS = get_personal("YOUR_PROJECTS", "").strip()
         cls.YOUR_NOTICE_PERIOD = get_personal("YOUR_NOTICE_PERIOD", "").strip()
 
         # ─── SCREENING / JOB-FORM ANSWERS ───────────────────
@@ -193,10 +201,12 @@ class Config:
         cls.OTHER_SKILL_YEARS = get_personal("OTHER_SKILL_YEARS", "1").strip() or "1"
         cls.MAX_TARGET_EXPERIENCE = float(get_personal("MAX_TARGET_EXPERIENCE", "3") or "3")
 
-        raw_keywords = get_personal(
-            "TARGET_ROLE_KEYWORDS",
-            "devops,sre,cloud engineer,kubernetes,aws,terraform,docker",
-        )
+        # Not set by the profile → derived from its own YOUR_ROLE (e.g. "data analyst, support specialist");
+        # the DevOps list is only the default for DevOps-titled or role-less profiles.
+        default_keywords = "devops,sre,cloud engineer,kubernetes,aws,terraform,docker"
+        if requested != "default" and cls.role_phrases() and not cls.is_devops_track():
+            default_keywords = ",".join(cls.role_phrases())
+        raw_keywords = get_personal("TARGET_ROLE_KEYWORDS", default_keywords)
         cls.TARGET_ROLE_KEYWORDS = [
             kw.strip().rstrip(".,;").lower()
             for kw in raw_keywords.split(",")
@@ -322,10 +332,85 @@ class Config:
         if cls.KUBERNETES_KEYWORDS:
             cls.TARGET_ROLE_KEYWORDS = list(cls.KUBERNETES_KEYWORDS)
 
+    # ── Profile-derived role terms (used as defaults by Naukri / Remote Radar / Company Intel) ──
+    # Every module falls back to the ACTIVE profile's own role, so a new profile (any field — support,
+    # analytics, backend, DevOps…) works without copying DevOps defaults. Module settings still win.
+    _WORK_MODE_TERMS = {"remote", "work from home", "wfh", "anywhere", "distributed", "global", "worldwide",
+                        "hybrid", "onsite", "on-site", "contract", "freelance", "full time", "full-time",
+                        "part time", "part-time", "immediate joiner", "india"}
+    _ROLE_NOUNS = ("engineer", "developer", "analyst", "specialist", "manager", "designer", "scientist", "architect",
+                   "consultant", "associate", "executive", "administrator", "representative", "coordinator",
+                   "writer", "marketer", "recruiter", "accountant", "agent", "officer", "strategist", "lead")
+    # Only infra-ENGINEERING titles: "Cloud Sales Executive" or "Platform Product Manager" are not DevOps.
+    _DEVOPS_TRACK_RE = (r"\b(?:devops|devsecops|mlops|sre|site reliability|kubernetes|k8s|"
+                        r"(?:platform|infrastructure|infra|cloud|systems?|reliability|production|release|build)"
+                        r" (?:engineer|engineering|architect|administrator|operations|ops|specialist))\b")
+
+    @classmethod
+    def role_phrases(cls) -> list[str]:
+        """
+        Job-title phrases from YOUR_ROLE, e.g. "Business & Data Analyst | Customer Operations & Support Specialist"
+        → business analyst, data analyst, customer operations specialist, support specialist.
+        Segments without a role noun (skills, "Remote Worldwide") are ignored.
+        """
+        import re as _re
+        out: list[str] = []
+        for segment in (cls.YOUR_ROLE or "").split("|"):
+            segment = _re.sub(r"\(.*?\)", " ", segment).lower()
+            parts = [p.strip() for p in _re.split(r"&|,|/|\band\b", segment) if p.strip()]
+            if not parts:
+                continue
+            head = parts[-1].split()[-1]
+            if head not in cls._ROLE_NOUNS:
+                continue
+            for p in parts:
+                phrase = p if p.split()[-1] in cls._ROLE_NOUNS else f"{p} {head}"
+                out.append(_re.sub(r"\s+", " ", phrase).strip())
+        return list(dict.fromkeys(out))
+
+    @classmethod
+    def role_terms(cls) -> list[str]:
+        """The active profile's role phrases + TARGET_ROLE_KEYWORDS, without work-mode/location words."""
+        terms = cls.role_phrases() + [k for k in cls.TARGET_ROLE_KEYWORDS if k not in cls._WORK_MODE_TERMS]
+        return list(dict.fromkeys(t for t in terms if t))
+
+    @classmethod
+    def search_terms(cls, limit: int = 12) -> list[str]:
+        """Search queries for job boards: the profile's job-title phrases first, then multi-word keywords."""
+        phrases = cls.role_phrases()
+        rest = [t for t in cls.role_terms() if t not in phrases]
+        multi = [t for t in rest if " " in t]
+        single = [t for t in rest if " " not in t]
+        return (phrases + multi + single)[:limit]
+
+    @classmethod
+    def is_devops_track(cls) -> bool:
+        """
+        True when the profile's PRIMARY role (first phrase of YOUR_ROLE) is DevOps/Cloud/Platform.
+        Only then do modules fall back to their built-in DevOps keyword lists. No role at all → True (legacy default).
+        """
+        import re as _re
+        phrases = cls.role_phrases()
+        if not phrases:
+            return not (cls.YOUR_ROLE or "").strip() or cls.YOUR_ROLE.strip() == "Professional" or \
+                bool(_re.search(cls._DEVOPS_TRACK_RE, cls.YOUR_ROLE.lower()))
+        return bool(_re.search(cls._DEVOPS_TRACK_RE, phrases[0]))
+
     @classmethod
     def setting(cls, key: str, default: str = "") -> str:
         """Read any raw setting (root .env < profile.env < shell env) for the active profile."""
         val = cls._ENV.get(key)
+        return default if val is None or str(val).strip() == "" else str(val).strip()
+
+    @classmethod
+    def profile_setting(cls, key: str, default: str = "") -> str:
+        """
+        A PER-PERSON setting (logins, search keywords, locations…): for a named profile it comes only from
+        that profile.env or the shell — never from the root .env, which belongs to the default person.
+        """
+        if cls.PROFILE_NAME == "default":
+            return cls.setting(key, default)
+        val = _INITIAL_SHELL_ENV.get(key, getattr(cls, "_PROFILE_VALS", {}).get(key))
         return default if val is None or str(val).strip() == "" else str(val).strip()
 
     @classmethod
@@ -438,15 +523,16 @@ class Config:
         Persistent browser profile for LinkedIn. LINKEDIN_CHROME_PROFILE_DIR overrides the base
         (used in Docker so Linux Chromium never writes into the host's Windows Chrome profile).
         """
-        override = os.environ.get("LINKEDIN_CHROME_PROFILE_DIR", "").strip()
+        override = cls.setting("LINKEDIN_CHROME_PROFILE_DIR", os.environ.get("LINKEDIN_CHROME_PROFILE_DIR", "")).strip()
         if override:
             return os.path.join(override, cls.PROFILE_NAME or "default")
         return os.path.join(cls.get_session_dir(), "chrome_profile")
 
-    @staticmethod
-    def is_non_interactive() -> bool:
+    @classmethod
+    def is_non_interactive(cls) -> bool:
         """True in Docker/CI/cron: never wait for a manual browser login or keyboard input."""
-        return os.environ.get("NON_INTERACTIVE", "").strip().lower() in ("1", "true", "yes")
+        raw = os.environ.get("NON_INTERACTIVE") or (getattr(cls, "_ENV", None) or {}).get("NON_INTERACTIVE") or ""
+        return raw.strip().lower() in ("1", "true", "yes")
 
     @classmethod
     def get_linkedin_date_filter(cls) -> str:

@@ -14,6 +14,7 @@ import requests
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from config import Config
+from ai.guardrails import UNTRUSTED_NOTE, fence, neutralize, output_problems
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -34,9 +35,9 @@ BODY_PROMPT = """You are {name}, a {role} with {experience} of experience.
 {education_line}{value_prop_line}{track_line}Your core skills and competencies: {skills}
 
 A recruiter or hiring manager posted this opportunity on {source}:
-\"\"\"
 {post_text}
-\"\"\"
+
+{untrusted_note}
 
 Write a polished, concise, and professional job application email directly to this recruiter.
 
@@ -94,9 +95,9 @@ SUBJECT_PROMPT = """You are an expert recruiter and career coach.
 Write ONE modern, polished email subject line for an application to this job post.
 
 Job Post Details:
-\"\"\"
 {post_text_short}
-\"\"\"
+
+{untrusted_note}
 
 Applicant Profile:
 - Full Name: {name}
@@ -125,9 +126,9 @@ COMBINED_PROMPT = """You are {name}, a {role} with {experience} of experience.
 Target Company (if known): {company}
 
 A recruiter or hiring manager posted this opportunity on {source}:
-\"\"\"
 {post_text}
-\"\"\"
+
+{untrusted_note}
 
 Write BOTH a polished subject line AND a concise, professional job application email body in ONE response.
 
@@ -633,6 +634,25 @@ def _profile_prompt_context(post_text: str = "") -> dict[str, str]:
     }
 
 
+def _body_is_safe(body: str, provider: str = "ai") -> bool:
+    """Guardrails on an AI email body: no secrets, placeholders, AI self-talk, injected text, links/emails/phones."""
+    problems = output_problems(body, min_words=25, max_words=400)
+    if problems:
+        print(f"[{(provider or 'ai').upper()}] 🛡️  Guardrail rejected AI body ({'; '.join(problems)}) — using fallback template")
+        return False
+    return True
+
+
+def _subject_is_safe(subject: str, provider: str = "ai") -> bool:
+    problems = output_problems(subject, min_words=2, max_words=16)
+    if "\n" in subject or "\r" in subject:
+        problems.append("multi-line subject")
+    if problems:
+        print(f"[{(provider or 'ai').upper()}] 🛡️  Guardrail rejected AI subject ({'; '.join(problems)}) — using fallback subject")
+        return False
+    return True
+
+
 def generate_email_body(post_text: str, company: str = "", source: str = "LinkedIn") -> str:
     """
     Generate a spam-safe, human-like email body using primary AI (and fallback AI).
@@ -644,7 +664,8 @@ def generate_email_body(post_text: str, company: str = "", source: str = "Linked
         role=Config.YOUR_ROLE,
         experience=Config.YOUR_EXPERIENCE,
         skills=Config.YOUR_SKILLS or Config.YOUR_ROLE,
-        post_text=post_text[:1200],
+        post_text=fence("job_post", post_text, 1200),
+        untrusted_note=UNTRUSTED_NOTE,
         source=source or "a job board",
         spam_words=", ".join(SPAM_WORDS[:12]),
         **ctx,
@@ -658,6 +679,8 @@ def generate_email_body(post_text: str, company: str = "", source: str = "Linked
         return _fallback_email_body(post_text)
 
     body = clean_email_body(body)
+    if not _body_is_safe(body, used_provider):
+        return _fallback_email_body(post_text)
 
     spam = check_spam_score(body)
     if spam["score"] > 0:
@@ -678,12 +701,13 @@ def generate_subject_line(post_text: str, company: str = "") -> str:
     Falls back to polished DevOps template if unavailable.
     """
     prompt = SUBJECT_PROMPT.format(
-        post_text_short=post_text[:500],
+        post_text_short=fence("job_post", post_text, 500),
+        untrusted_note=UNTRUSTED_NOTE,
         name=Config.YOUR_NAME,
         role=Config.YOUR_ROLE,
         experience=Config.YOUR_EXPERIENCE,
         skills=Config.YOUR_SKILLS,
-        company=company or "your team",
+        company=neutralize(company, 80) or "your team",
     )
 
     subject, used_provider = _generate_text(prompt, max_tokens=60, temperature=0.6)
@@ -700,6 +724,8 @@ def generate_subject_line(post_text: str, company: str = "") -> str:
     spam = check_spam_score(subject)
     if spam["score"] > 0:
         print(f"[{used_provider.upper()}] Subject spam score {spam['score']} — using fallback subject")
+        return _fallback_subject(company, post_text)
+    if not _subject_is_safe(subject, used_provider):
         return _fallback_subject(company, post_text)
 
     print(f"[{used_provider.upper()}] Subject: '{subject}'")
@@ -718,8 +744,9 @@ def generate_email_content(post_text: str, company: str = "", source: str = "Lin
         role=Config.YOUR_ROLE,
         experience=Config.YOUR_EXPERIENCE,
         skills=Config.YOUR_SKILLS or Config.YOUR_ROLE,
-        company=company or "your team",
-        post_text=post_text[:1200],
+        company=neutralize(company, 80) or "your team",
+        post_text=fence("job_post", post_text, 1200),
+        untrusted_note=UNTRUSTED_NOTE,
         source=source or "a job board",
         spam_words=", ".join(SPAM_WORDS[:12]),
         **ctx,
@@ -754,12 +781,13 @@ def generate_email_content(post_text: str, company: str = "", source: str = "Lin
 
     # Validate & sanitize subject
     subject = clean_subject(subject_raw) if subject_raw else ""
-    if not subject or len(subject) > 85 or len(subject) < 8 or check_spam_score(subject)["score"] > 0:
+    if (not subject or len(subject) > 85 or len(subject) < 8 or check_spam_score(subject)["score"] > 0
+            or not _subject_is_safe(subject, used_provider)):
         subject = _fallback_subject(company, post_text)
 
     # Validate & sanitize body
     body = clean_email_body(body_raw) if body_raw else ""
-    if not body or len(body) < 40:
+    if not body or len(body) < 40 or not _body_is_safe(body, used_provider):
         body = _fallback_email_body(post_text)
     else:
         spam = check_spam_score(body)

@@ -37,9 +37,16 @@ class SentRegistry:
     """Loads the full send history once, then answers `already_sent()` in memory (plus a live ledger check)."""
 
     def __init__(self, uri: str, db_names: list[str] | tuple[str, ...], recontact_days: int | None = None):
-        self.recontact_days = (
-            int(os.environ.get("EMAIL_RECONTACT_DAYS", "0") or 0) if recontact_days is None else recontact_days
-        )
+        if recontact_days is None:
+            raw = os.environ.get("EMAIL_RECONTACT_DAYS")
+            if raw is None:
+                try:
+                    from config import Config
+                    raw = Config.setting("EMAIL_RECONTACT_DAYS", "0")
+                except Exception:
+                    raw = "0"
+            recontact_days = int(raw or 0)
+        self.recontact_days = recontact_days
         self._client = MongoClient(uri, serverSelectionTimeoutMS=8000)
         names = [n for n in dict.fromkeys(db_names) if n]
         self._dbs = [self._client[n] for n in names]

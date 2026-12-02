@@ -95,7 +95,8 @@ def _flat_company(p: dict) -> dict:
         "use_cases": "; ".join(ai.get("use_cases") or []),
         "business_model": ai.get("business_model", ""),
         "tech_keywords": ", ".join(ai.get("tech_keywords") or []),
-        "candidate_fit": ai.get("candidate_fit", ""),
+        # written for one profile's role — only shown to that profile
+        "candidate_fit": ai.get("candidate_fit", "") if ai.get("candidate_profile") == Config.PROFILE_NAME else "",
     }
 
 
@@ -253,6 +254,19 @@ def run_pipeline(args=None):
         print(f"[Company Intel] ❌ MongoDB not reachable ({e}). Start it with: docker start mongodb")
         sys.exit(1)
 
+    if getattr(args, "outreach", False):
+        from config import Config as BaseConfig
+        from company_intel.outreach import run_outreach
+
+        profiles = list(db.col.find({"email_count": {"$gt": 0}}, {"_id": 0}).sort(
+            [("relevant_job_count", -1), ("email_count", -1)]))
+        print(f"[Outreach] {len(profiles)} researched companies have public emails (profile: {BaseConfig.PROFILE_NAME})")
+        run_outreach(Config, BaseConfig, db.client[Config.MONGO_DB], profiles,
+                     dry_run=bool(getattr(args, "dry_run", False)) or BaseConfig.DRY_RUN,
+                     limit=getattr(args, "limit", None), redraft=bool(getattr(args, "redraft", False)),
+                     export_dir=EXPORT_DIR)
+        db.close()
+        return
     if getattr(args, "status", False):
         s = db.stats()
         print(f"\n📊 COMPANY INTEL ({Config.MONGO_DB}.{Config.COLLECTION})")
@@ -387,6 +401,10 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--all-companies", action="store_true", help="Include YC companies not currently hiring")
     p.add_argument("--refresh", action="store_true", help="Re-research companies done recently")
     p.add_argument("--no-ai", action="store_true", help="Skip the AI company & product summary")
+    p.add_argument("--outreach", action="store_true",
+                   help="AI-email researched companies: founder or company inbox, one per company, never repeated")
+    p.add_argument("--dry-run", action="store_true", help="With --outreach: draft & save emails, send nothing")
+    p.add_argument("--redraft", action="store_true", help="With --outreach: rewrite drafts saved by an earlier dry run")
     p.add_argument("--status", "--stats", action="store_true", help="Show stored company stats and exit")
     p.add_argument("--export-only", action="store_true", help="Export everything stored to CSV/JSON and exit")
     return p.parse_args(argv)

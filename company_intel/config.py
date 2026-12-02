@@ -71,6 +71,15 @@ class CompanyIntelConfig:
     AI_SUMMARY: bool = True                 # AI company & product summary (shared AI chain)
     CANDIDATE_ROLE: str = ""
     CANDIDATE_SKILLS: str = ""
+
+    # ── Outreach (AI emails to founders / companies) ──────────
+    OUTREACH_MAX_PER_RUN: int = 20          # emails per run (the global MAX_EMAILS_PER_DAY also applies)
+    OUTREACH_DELAY_MIN: float = 35.0        # random delay between sends, seconds (never below 30)
+    OUTREACH_DELAY_MAX: float = 60.0
+    OUTREACH_AI_CONCURRENCY: int = 2        # drafts written in parallel
+    OUTREACH_RECONTACT_DAYS: int = 0        # 0 = never email the same company twice
+    OUTREACH_REQUIRE_RELEVANT_JOB: bool = False   # only companies with an open role matching you
+    OUTREACH_TARGET: str = "auto"           # auto | founder | company
     GITHUB_TOKEN: str = ""                  # optional: raises GitHub API limit from 60 to 5000/h
     USER_AGENT: str = "job-applier-company-intel/1.0 (+https://github.com/sidharthhhh/job_applier)"
 
@@ -82,22 +91,35 @@ class CompanyIntelConfig:
     def load(cls, profile: str | None = None):
         BaseConfig.load(profile)
         s = BaseConfig.setting
+        ps = BaseConfig.profile_setting  # per-person keys: never from root .env
         cls.PROFILE_NAME = BaseConfig.PROFILE_NAME
         cls.SOURCE = s("CI_SOURCE", "yc").lower()
-        cls.COMPANY_KEYWORDS = [k.lower() for k in _list(s("CI_COMPANY_KEYWORDS", DEFAULT_COMPANY_KEYWORDS))]
+        # CI_* settings > DevOps defaults (DevOps profiles) > the active profile's own role terms.
+        # Non-DevOps profiles get no YC industry filter: every startup hires support / analysts / backend.
+        devops = BaseConfig.is_devops_track()
+        cls.COMPANY_KEYWORDS = [k.lower() for k in _list(ps("CI_COMPANY_KEYWORDS", DEFAULT_COMPANY_KEYWORDS if devops else ""))]
         cls.REGIONS = _list(s("CI_REGIONS", "Remote,Fully Remote,India,South Asia"))
         cls.MAX_TEAM_SIZE = _int(s("CI_MAX_TEAM_SIZE", "0"), 0)
         cls.ONLY_HIRING = _bool(s("CI_ONLY_HIRING"), True)
         cls.LIMIT = _int(s("CI_LIMIT", "25"), 25)
-        cls.JOB_KEYWORDS = [k.lower() for k in _list(s("CI_JOB_KEYWORDS", DEFAULT_JOB_KEYWORDS))]
+        cls.JOB_KEYWORDS = [k.lower() for k in _list(ps("CI_JOB_KEYWORDS",
+                                                       DEFAULT_JOB_KEYWORDS if devops else ",".join(BaseConfig.role_terms())))]
         cls.MAX_JOB_EXPERIENCE = float(s("CI_MAX_JOB_EXPERIENCE", str(BaseConfig.MAX_TARGET_EXPERIENCE)))
         cls.BOARDS = [b.lower() for b in _list(s("CI_BOARDS", s("RR_SOURCES", DEFAULT_BOARDS)))]
-        cls.BOARD_SEARCH_KEYWORDS = _list(s("CI_BOARD_SEARCH_KEYWORDS",
-                                            s("RR_SEARCH_KEYWORDS", "devops,kubernetes,site reliability,cloud engineer,platform engineer")))
+        cls.BOARD_SEARCH_KEYWORDS = _list(ps("CI_BOARD_SEARCH_KEYWORDS", ps("RR_SEARCH_KEYWORDS",
+            "devops,kubernetes,site reliability,cloud engineer,platform engineer" if devops
+            else ",".join(BaseConfig.search_terms(8)))))
         cls.MAX_PAGES_PER_SITE = _int(s("CI_MAX_PAGES_PER_SITE", "10"), 10)
         cls.AI_SUMMARY = _bool(s("CI_AI_SUMMARY"), True)
         cls.CANDIDATE_ROLE = BaseConfig.YOUR_ROLE
         cls.CANDIDATE_SKILLS = BaseConfig.YOUR_SKILLS
+        cls.OUTREACH_MAX_PER_RUN = _int(s("CI_OUTREACH_MAX_PER_RUN", "20"), 20)
+        cls.OUTREACH_DELAY_MIN = max(30.0, float(s("CI_OUTREACH_DELAY_MIN", "35")))
+        cls.OUTREACH_DELAY_MAX = max(cls.OUTREACH_DELAY_MIN + 1, float(s("CI_OUTREACH_DELAY_MAX", "60")))
+        cls.OUTREACH_AI_CONCURRENCY = max(1, _int(s("CI_OUTREACH_AI_CONCURRENCY", "2"), 2))
+        cls.OUTREACH_RECONTACT_DAYS = _int(s("CI_OUTREACH_RECONTACT_DAYS", "0"), 0)
+        cls.OUTREACH_REQUIRE_RELEVANT_JOB = _bool(s("CI_OUTREACH_REQUIRE_RELEVANT_JOB"), False)
+        cls.OUTREACH_TARGET = s("CI_OUTREACH_TARGET", "auto").lower()
         cls.REQUEST_TIMEOUT = _int(s("CI_REQUEST_TIMEOUT", "15"), 15)
         cls.DELAY_PER_REQUEST = float(s("CI_DELAY_PER_REQUEST", "1.0"))
         cls.WORKERS = max(1, _int(s("CI_WORKERS", "6"), 6))

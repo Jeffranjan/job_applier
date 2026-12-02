@@ -11,6 +11,8 @@ import json
 import re
 import threading
 
+from company_intel.safety import UNTRUSTED_NOTE, neutralize
+
 # AI providers have their own rate limits: research runs in parallel, summaries run one at a time
 _AI_LOCK = threading.Lock()
 
@@ -19,6 +21,7 @@ SUMMARY_FIELDS = ("one_liner", "overview", "products", "target_customers", "use_
 
 PROMPT = """You are a precise analyst. Using ONLY the source material below, describe the company and its products.
 Never invent facts. If something is not stated in the material, use "" or [].
+{untrusted_note}
 
 Return ONE JSON object (no markdown, no commentary) with exactly these keys:
 {{
@@ -34,8 +37,9 @@ Return ONE JSON object (no markdown, no commentary) with exactly these keys:
   "candidate_fit": "1-2 sentences on how a {role} with skills in {skills} could contribute here (grounded in the material)"
 }}
 
-=== SOURCE MATERIAL: {name} ({domain}) ===
+<source_material company="{name}" domain="{domain}">
 {material}
+</source_material>
 """
 
 
@@ -64,7 +68,8 @@ def build_material(profile: dict, page_texts: dict[str, str], limit: int = 7000)
             chunk = text[: min(len(text), budget // 2 if kind != "pricing" else 1200)]
             parts.append(f"[{kind.title()} page] {chunk}")
             budget -= len(chunk)
-    return "\n".join(parts)[:limit]
+    # Every part is third-party text: neutralise injection attempts before it reaches the model
+    return "\n".join(neutralize(x, limit) for x in parts)[:limit]
 
 
 def _parse_json(raw: str) -> dict | None:
@@ -109,8 +114,9 @@ def ai_summary(profile: dict, page_texts: dict[str, str], role: str, skills: str
         return None
     if generate is None:
         from ai.llm_handler import generate_text as generate
-    prompt = PROMPT.format(role=role or "software engineer", skills=(skills or "")[:300],
-                           name=profile.get("name") or profile.get("domain"), domain=profile.get("domain"),
+    safe_name = neutralize(profile.get("name") or profile.get("domain") or "", 80).replace('"', "'")
+    prompt = PROMPT.format(role=role or "software engineer", skills=(skills or "")[:300], untrusted_note=UNTRUSTED_NOTE,
+                           name=safe_name, domain=neutralize(profile.get("domain") or "", 120).replace('"', "'"),
                            material=material)
     with _AI_LOCK:
         raw = generate(prompt, max_tokens=900, temperature=0.2)

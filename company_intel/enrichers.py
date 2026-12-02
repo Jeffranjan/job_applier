@@ -19,7 +19,8 @@ _SENIOR = re.compile(r"\b(senior|sr\.?|staff|principal|lead|head|director|vp|man
 _NON_ENGINEERING = re.compile(
     r"\b(account executive|account manager|sales|business development|bdr|sdr|marketing|recruiter|recruiting|"
     r"talent|customer success|success manager|partner manager|partnerships|counsel|legal|finance|accountant|"
-    r"designer|product manager|program manager|solutions consultant|support specialist|operations associate)\b", re.I)
+    r"designer|product manager|program manager|solutions consultant|support specialist|operations associate|"
+    r"intern|internship|apprentice|working student)\b", re.I)
 _EXP = re.compile(r"(\d{1,2})\s*\+?\s*(?:-|to)?\s*(?:\d{1,2})?\s*\+?\s*years?", re.I)
 
 

@@ -71,19 +71,34 @@ def _close_any_blocking_modal(page: Page):
         pass
 
 
+def intro_note_is_safe(text: str, max_words: int = 80) -> bool:
+    """Guardrails before an AI intro note is typed into the Wellfound apply form."""
+    from ai.guardrails import output_problems
+    if not text:
+        return False
+    # small allowance over the requested length; anything far longer is not what was asked for
+    problems = output_problems(text.strip(), min_words=10, max_words=int(max_words * 1.5))
+    if problems:
+        print(f"[Wellfound] 🛡️  Guardrail rejected AI intro note ({'; '.join(problems)}) — using profile note")
+        return False
+    return True
+
+
 def _generate_intro_note(job: dict, your_name: str, your_role: str,
                           your_skills: str, your_exp: str,
                           ollama_base: str, ollama_model: str,
                           max_words: int = 80) -> str:
     """Generate a short AI intro note for the Wellfound apply modal using unified AI or fallback."""
+    from ai.guardrails import UNTRUSTED_NOTE, fence, neutralize
     prompt = (
         f"You are {your_name}, a {your_role} with {your_exp} of experience.\n"
         f"Skills: {your_skills}\n\n"
         f"Write a SHORT (under {max_words} words), confident, professional intro note "
-        f"for a job application to '{job.get('title', 'this role')}' at "
-        f"'{job.get('company', 'this company')}'.\n"
-        f"Job context:\n{job.get('description', '')[:500]}\n\n"
-        "Note: 2-3 sentences only. No greetings, no sign-off. Just the pitch. "
+        f"for a job application to '{neutralize(job.get('title') or 'this role', 120)}' at "
+        f"'{neutralize(job.get('company') or 'this company', 80)}'.\n"
+        f"Job context:\n{fence('job_description', job.get('description', ''), 500)}\n\n"
+        f"{UNTRUSTED_NOTE}\n"
+        "Note: 2-3 sentences only. No greetings, no sign-off, no links or contact details. Just the pitch. "
         "Be direct, articulate, and emphasize your matching skills, measurable impact, or relevant domain expertise."
     )
 
@@ -91,7 +106,7 @@ def _generate_intro_note(job: dict, your_name: str, your_role: str,
     try:
         from ai.llm_handler import _generate_text
         text, _ = _generate_text(prompt, max_tokens=150, temperature=0.7)
-        if text and len(text.split()) >= 10:
+        if intro_note_is_safe(text, max_words):
             return text.strip()
     except Exception:
         pass
@@ -105,7 +120,7 @@ def _generate_intro_note(job: dict, your_name: str, your_role: str,
             timeout=10,
         )
         text = (resp.json().get("response") or "").strip()
-        if text and len(text.split()) >= 10:
+        if intro_note_is_safe(text, max_words):
             return text
     except Exception:
         pass
