@@ -136,6 +136,9 @@ def _parse_apollo_state(page: Page) -> list[dict]:
                     "title":       title,
                     "company":     company,
                     "company_size":cinfo.get("size", ""),
+                    # Startup details already in the same page data (used by Company Intel)
+                    "company_slug":    cinfo.get("slug", ""),
+                    "company_concept": cinfo.get("concept", ""),
                     "description": desc,
                     "compensation":comp,
                     "location":    ", ".join(locs) if locs else "",

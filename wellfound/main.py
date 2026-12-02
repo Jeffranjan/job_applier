@@ -104,36 +104,25 @@ def print_scrape_only_banner():
 └─────────────────────────────────────────────────────┘""")
 
 
+def desired_title_keywords() -> list[str]:
+    """WF_TITLE_KEYWORDS from the profile, or words derived from the role pages you scrape."""
+    from wellfound.role_filter import title_keywords_from_slugs
+    return Config.TITLE_KEYWORDS or title_keywords_from_slugs(Config.ROLE_SLUGS)
+
+
 def is_job_relevant(job: dict) -> tuple[bool, str]:
     """
-    Filter job by keyword relevance, experience range, and remote preference.
-    Returns (is_relevant, reason).
+    Is this one of YOUR roles? Decided by the job TITLE (desired role words, no seniority /
+    non-engineering words), experience and remote preference. Returns (is_relevant, reason).
     """
-    text = (
-        (job.get("title") or "") + " " +
-        (job.get("description") or "") + " " +
-        (job.get("location") or "")
-    ).lower()
-
-    # Remote enforcement when profile targets remote roles
-    if Config.LOCATION_SLUG.lower() in ("remote", "worldwide_remote"):
-        is_remote = bool(job.get("remote", False)) or any(
-            w in text for w in ["remote", "work from home", "wfh", "anywhere", "distributed", "telecommute", "virtual"]
-        )
-        if not is_remote:
-            return False, "Not flagged as remote"
-
-    # Keyword check
-    matched = [kw for kw in Config.TARGET_ROLE_KEYWORDS if kw.lower() in text]
-    if not matched:
-        return False, "No target keywords matched"
-
-    # Experience check
-    min_exp = job.get("min_exp", 0)
-    if min_exp > Config.MAX_TARGET_EXPERIENCE:
-        return False, f"Min exp {min_exp}y > target {Config.MAX_TARGET_EXPERIENCE}y"
-
-    return True, f"Matched: {matched[:3]}"
+    from wellfound.role_filter import is_desired_job
+    return is_desired_job(
+        job,
+        title_keywords=desired_title_keywords(),
+        exclude=Config.EXCLUDE_TITLE_KEYWORDS,
+        max_experience=Config.MAX_TARGET_EXPERIENCE,
+        remote_only=Config.LOCATION_SLUG.lower() in ("remote", "worldwide_remote"),
+    )
 
 
 # ── Status Inspection ─────────────────────────────────────────────
@@ -166,6 +155,8 @@ def print_status_report(cooldown_days: int = 30):
     print(f"  🗄️ Target Database           : {Config.MONGO_DB}")
     print(f"  📄 Resume Path               : {Config.RESUME_PATH}")
     print(f"  🎯 Target Role Slugs         : {', '.join(Config.ROLE_SLUGS[:4])} ({len(Config.ROLE_SLUGS)} total)")
+    titles = desired_title_keywords()
+    print(f"  🏷️  Desired Job Titles        : {', '.join(titles[:8])}{'…' if len(titles) > 8 else ''} ({len(titles)})")
     print("  ──────────────────────────────────────────")
     print(f"  📦 Total Scraped Jobs in DB  : {stats['total_jobs_scraped']}")
     print(f"  📋 Total History Records      : {stats['total_applied']}")
@@ -173,7 +164,7 @@ def print_status_report(cooldown_days: int = 30):
         print(f"     • {st:<18}: {count}")
     print("  ──────────────────────────────────────────")
     print(f"  ⚡ Unapplied Jobs in Backlog : {len(unapplied)}")
-    print(f"  🎯 Matching Profile Keywords : {len(relevant)}")
+    print(f"  🎯 Your Roles (will apply)   : {len(relevant)}")
     print(f"  📧 Recruiter Emails Stored   : {stats['total_emails_found']}")
     print(f"  📤 Cold Emails Sent          : {stats['total_emails_sent']}")
 
@@ -388,6 +379,12 @@ def run_pipeline(args=None):
             print("[Pipeline] ⚠️  No jobs scraped — falling back to MongoDB backlog...")
             all_jobs = list(db.jobs.find({}))
         else:
+            # Keep only YOUR roles (unless --all-roles): unwanted posts are never saved or applied to
+            if not all_roles:
+                scraped_total = len(all_jobs)
+                all_jobs = [j for j in all_jobs if is_job_relevant(j)[0]]
+                print(f"[Filter] 🎯 {len(all_jobs)}/{scraped_total} scraped jobs are your roles "
+                      f"({', '.join(desired_title_keywords()[:6])}…) — only these are saved")
             new_jobs = sum(1 for j in all_jobs if db.save_job(j))
             print(f"[Pipeline] 💾 {new_jobs} new jobs saved ({len(all_jobs) - new_jobs} duplicates)")
 

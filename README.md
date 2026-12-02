@@ -1,183 +1,144 @@
 # 🚀 Autonomous AI Job Application & Recruitment Suite
 
-An enterprise-grade, multi-platform job application and recruitment outreach suite powered by **Multi-LLM Fallback (AWS Bedrock, Google Gemini, Groq, xAI Grok, and Local Ollama)**, **Playwright**, and **MongoDB**. 
+[![CI](https://github.com/sidharthhhh/job_applier/actions/workflows/ci.yml/badge.svg)](https://github.com/sidharthhhh/job_applier/actions/workflows/ci.yml)
+[![Release](https://github.com/sidharthhhh/job_applier/actions/workflows/release.yml/badge.svg)](https://github.com/sidharthhhh/job_applier/actions/workflows/release.yml)
+![Python](https://img.shields.io/badge/python-3.12%20%7C%203.13-blue)
+![License](https://img.shields.io/badge/license-MIT-green)
 
-It automates the full recruitment lifecycle across **LinkedIn** and **Wellfound (AngelList)**:
-1. **Multi-Profile Architecture**: Run completely distinct candidate profiles (e.g. `devops`, `business_analyst`) with isolated MongoDB databases, tailored resumes, keywords, and session cookies.
-2. **Scraping & Apollo Cache Extraction**: Scrapes live job feeds and recruiter posts with advanced anti-bot stealth and Next.js Apollo GraphQL cache parsing.
-3. **Smart Relevance & Remote Filtering**: Matches profile skills, extracts experience constraints, and enforces remote/worldwide filters.
-4. **Native Wellfound Auto-Apply**: Automates React modal applications, injects context-aware AI intro pitches, handles screening forms, and tracks application lifecycle statuses.
-5. **Backlog Fast-Apply**: Instantly apply to unapplied database jobs (`--apply-only`) with custom batch limits (`--limit 20`) without repeating already attempted or unavailable listings.
-6. **Recruiter Email Extraction & MX Verification**: Discovers recruiter emails in post text, checks DNS MX records, and filters disposable domains.
-7. **AI Cold Outreach**: Generates spam-score 0, hyper-personalized cold emails with PDF resumes attached.
-8. **Deduplication & Cooldown**: MongoDB tracks all past applications, external ATS redirects, ineligible roles, and sent emails to prevent duplicate outreach.
+A multi-platform job search automation suite. It finds jobs that fit your profile, applies, researches the companies, and sends personalised cold emails with your resume. It's built on **Playwright**, **MongoDB** and a **multi-LLM fallback chain** (AWS Bedrock → Google Gemini → Groq/xAI Grok → local Ollama), ships as a hardened **Docker** image, and is tested and released through **GitHub Actions**.
+
+| Platform | What it does | Run with |
+|---|---|---|
+| **LinkedIn** | Scrapes recruiter hiring posts → extracts emails → AI cold email with resume | `python main.py` |
+| **Wellfound** | Scrapes startup jobs (title-filtered to your roles) → native auto-apply with AI intro note → recruiter email | `python main.py --wellfound` |
+| **Naukri** | Scrapes jobs → native 1-click apply, answering screening forms from your profile → recruiter email | `python main.py --naukri` |
+| **Remote Radar** | Worldwide remote/contract jobs from 8 public job boards (Himalayas, WeWorkRemotely, Remotive, …) → CSV of apply links + recruiter email | `python main.py --remote-radar` |
+| **Company Intel** | Researches companies (YC, Wellfound, job boards): founders + LinkedIn/X, public emails, socials, funding, open jobs | `python main.py --company-intel` |
+
+**Key capabilities**
+1. **Multiple candidate profiles:** e.g. `sidharth` (DevOps) and `sidharth_fullstack` (backend), each with its own target roles, skills, pitch, resume and logins.
+2. **Precise targeting:** role filters on job titles, experience and seniority limits, remote/India eligibility, and an optional **Kubernetes-only mode** (`--k8s`).
+3. **Profile-driven screening answers:** CTC, notice period, experience per skill, location and so on. Nothing personal is hardcoded.
+4. **No repeat emails, ever:** one shared guard checks every platform's and profile's send history before any email goes out.
+5. **Safe by default:** `--dry-run` everywhere, daily caps, login sessions saved per profile, robots.txt-respecting research, and secrets that never leave your machine.
 
 ---
 
-## 📌 Architecture & Pipeline Flow
+## 🆕 What's New
+
+**New platforms & features**
+- **Naukri automator** (`--naukri`): native 1-click apply that answers screening chatbots and forms from your profile (CTC, notice period, experience per skill, location…), detects Naukri's real daily-limit notice, and keeps one saved login per profile.
+- **Remote Radar** (`--remote-radar`): DevOps/Cloud/SRE jobs from 8 public job boards, keeping only roles open worldwide or to India. Supports `--sources`, `--title`, `--open` and `--k8s`, and writes a separate CSV per run type.
+- **Company Intel** (`--company-intel`): researches companies from YC, Wellfound and the job boards (merged per company) or from your own list, collecting founders with LinkedIn/X/GitHub, public emails, socials, funding mentions and open jobs.
+- **Kubernetes mode** (`--k8s`) for LinkedIn, Naukri and Remote Radar, with an "immediate joiner" line added to emails only in this mode.
+- **Multiple tracks per person:** e.g. `sidharth` (DevOps) and `sidharth_fullstack` (backend/Node.js/system design) sharing one history.
+- **Docker + CI/CD:** non-root Playwright image with Xvfb, a Compose stack with authenticated MongoDB, and GitHub Actions for lint, 125 tests, gitleaks, Trivy, a signed GHCR release, and Dependabot.
+- **MIT `LICENSE`** with ownership details.
+
+**Fixes that change behaviour**
+- **No repeat emails, ever.** Previously Wellfound never marked leads as sent, and platforms didn't share their send history, so recruiters could be emailed again. Now one guard in the mailer checks every platform and profile, plus a global ledger. Stale "pending" leads were repaired. `EMAIL_RECONTACT_DAYS` re-enables follow-ups if you want them.
+- **Wellfound applies only to your roles.** The old filter matched any keyword anywhere in the description and accepted ~42% of all jobs, including Sales, Support and Director posts. Now the job **title** decides (`WF_TITLE_KEYWORDS`), with seniority and non-engineering titles excluded, and scraping saves only matching jobs.
+- **Remote Radar targets DevOps/Cloud**, not AI/ML: per-board DevOps filters plus title checks, and country locks written in the title are respected.
+- **Naukri finds more jobs.** The cap now applies per keyword; it used to be one shared budget across all keywords.
+- **Wellfound emails use the selected profile's** sender, name and pitch (they used to always use the default `.env`).
+- **Playwright version has one source of truth** (`requirements.txt`); CI builds on the matching browser image.
+
+---
+
+## 📌 Architecture
 
 ```
-                                  ┌────────────────────────┐
-                                  │   CLI Orchestrator     │
-                                  │   (--profile <name>)   │
-                                  └───────────┬────────────┘
+                          python main.py  [--profile <name>]  [--k8s]  [--dry-run]
                                               │
-               ┌──────────────────────────────┴──────────────────────────────┐
-               ▼                                                             ▼
-     [ profiles/devops ]                                           [ profiles/business_analyst ]
-     DB: job_applier_devops                                        DB: job_applier_analyst
-     Cookies: wf_cookies_devops.json                               Cookies: wf_cookies_analyst.json
-               │                                                             │
-               └──────────────────────────────┬──────────────────────────────┘
-                                              │
-               ┌──────────────────────────────┴──────────────────────────────┐
-               ▼                                                             ▼
-     [ LinkedIn Pipeline ]                                         [ Wellfound Pipeline ]
-     Recruiter Post Scrape                                         Scrape / Backlog Mode
-               │                                                             │
-               └──────────────────────────────┬──────────────────────────────┘
-                                              │
-                                              ▼
-                                  ┌────────────────────────┐
-                                  │    Relevance Filter    │
-                                  │ Keywords + Exp + Remote│
-                                  └───────────┬────────────┘
-                                              │
-                     ┌────────────────────────┴────────────────────────┐
-                     │                                                 │
-                     ▼                                                 ▼
-          [ Recruiter Outreach ]                             [ Wellfound Auto-Apply ]
-                     │                                                 │
-                     ▼                                                 ▼
-          ┌─────────────────────┐                           ┌─────────────────────┐
-          │ DNS MX Verification │                           │  React Modal Apply  │
-          └──────────┬──────────┘                           │  JS Overlay Bypass  │
-                     │                                      └──────────┬──────────┘
-                     ▼                                                 │
-          ┌─────────────────────┐                                      ▼
-          │ Multi-AI Generation │                           ┌─────────────────────┐
-          │ Bedrock/Gemini/Groq │                           │ Form Question Fill  │
-          └──────────┬──────────┘                           │ + Custom AI Pitch   │
-                     │                                      └──────────┬──────────┘
-                     ▼                                                 │
-          ┌─────────────────────┐                                      ▼
-          │ SMTP Send + Resume  │                           ┌─────────────────────┐
-          └──────────┬──────────┘                           │ Status Verification │
-                     │                                      │ applied | ineligible│
-                     │                                      │ not_available | etc │
-                     │                                      └──────────┬──────────┘
-                     │                                                 │
-                     └────────────────────────┬────────────────────────┘
-                                              │
-                                              ▼
-                                  ┌────────────────────────┐
-                                  │    MongoDB Tracking    │
-                                  │ Cooldown & Dedup State │
-                                  └────────────────────────┘
+        ┌──────────────┬──────────────┬───────┴───────┬────────────────┬──────────────────┐
+        ▼              ▼              ▼               ▼                ▼                  │
+   [ LinkedIn ]   [ Wellfound ]   [ Naukri ]   [ Remote Radar ]  [ Company Intel ]        │
+   recruiter      startup jobs    jobs +       8 public job      YC · Wellfound ·         │
+   posts          (Apollo data)   screening    board APIs/RSS    boards · your domains    │
+        │              │              │               │                │                  │
+        └──────────────┴──────┬───────┴───────────────┘                │                  │
+                              ▼                                        ▼                  │
+                ┌──────────────────────────┐        ┌───────────────────────────────┐     │
+                │  Role / relevance filter │        │ Website · founders · emails · │     │
+                │ title · exp · remote·k8s │        │ socials · funding · open jobs │     │
+                └────────────┬─────────────┘        └───────────────┬───────────────┘     │
+                ┌────────────┴─────────────┐                        │                     │
+                ▼                          ▼                        ▼                     │
+       [ Native auto-apply ]   [ Recruiter email: MX check ]   exports/*.csv / *.json     │
+       Wellfound · Naukri      AI writer (Bedrock→Gemini→Grok)                            │
+                │              Duplicate guard → SMTP + resume                            │
+                └────────────┬─────────────┘                                              │
+                             ▼                                                            │
+                ┌──────────────────────────────────────────────────┐                      │
+                │ MongoDB: jobs · applications · leads · sends ·    │◀─────────────────────┘
+                │ send ledger (no repeats) · company profiles       │   profiles/<name>/profile.env
+                └──────────────────────────────────────────────────┘   (identity, roles, secrets)
 ```
 
 ---
 
 ## ✨ Key Highlights
 
-- **Multi-Profile Isolation**:
-  - Run independent job search campaigns under `profiles/<profile_name>/profile.env`.
-  - Automatically isolates databases (`job_applier_devops` vs `job_applier_analyst`), session cookies, target keywords, resume PDFs, and sender emails.
-- **Multi-Provider AI Fallback Cascade**:
-  - Seamless fallback between **AWS Bedrock** (Claude 3.5 Sonnet / Haiku), **Google Gemini** (`gemini-2.5-flash`), **Groq / xAI Grok** (`openai/gpt-oss-120b`, `grok-2-latest`), and **Local Ollama** (`gemma3:27b`, `gpt-oss:20b`).
-  - If a primary AI encounters rate limits or quota errors, the fallback AI engages automatically with zero downtime.
-- **Wellfound Backlog Direct-Apply (`--apply-only`)**:
-  - Skip scraping entirely and immediately process your unapplied MongoDB backlog.
-  - Custom batch sizes (`--limit <N>`) and live status inspection (`--status`).
-- **Terminal Status Tracking**:
-  - Prevents ever retrying unavailable or ineligible jobs from the beginning.
-  - Automatically classifies every job application into terminal states:
-    - `applied`: Successfully submitted.
-    - `external_ats`: Detected external redirect (Greenhouse, Lever, Ashby, Workday).
-    - `ineligible`: Location restricted or visa sponsorship requirement mismatch.
-    - `not_available`: Job expired, closed, or missing active apply button.
-    - `already_applied`: Previously applied on Wellfound.
-    - `failed`: Modal screening error (skippable by default; retriable with `--retry-failed`).
-- **Worldwide Remote Targeting**:
-  - Enforces remote/work-from-home verification when targeting global remote roles (`WELLFOUND_LOCATION=remote`).
-- **Anti-Spam Verification & High Deliverability**:
-  - Crafts RFC-compliant `multipart/mixed` and `multipart/alternative` cold emails with score-0 anti-spam heuristics.
-  - Real-time DNS MX checks to protect sender domain reputation and eliminate bounces.
+- **Multi-profile:** `profiles/<name>/profile.env` holds a complete candidate: identity, skills, pitch, target roles per platform, screening answers, SMTP and logins. Profiles for the same person can share one database, so applications and emails are never duplicated across them.
+- **Multi-provider AI fallback:** AWS Bedrock → Google Gemini → Groq/xAI Grok → local Ollama. If one is down or out of quota, the next takes over automatically. Emails mention where the job was seen (LinkedIn, Naukri.com, Remotive…).
+- **Title-based role filters:** a job counts only if its *title* is one of your roles (e.g. Wellfound `WF_TITLE_KEYWORDS`, Remote Radar `RR_TITLE_KEYWORDS`), with seniority and non-engineering titles excluded when you target ≤3 years.
+- **Kubernetes mode (`--k8s`):** on LinkedIn, Naukri and Remote Radar it switches to Kubernetes searches and a strict Kubernetes-role filter, and adds an "immediate joiner" line to emails. Off unless you pass the flag.
+- **Native auto-apply with status tracking:** `applied`, `external_ats`, `ineligible`, `not_available`, `already_applied`, `failed` (retry with `--retry-failed`). Naukri detects its real daily-limit notice and stops cleanly.
+- **Deliverability:** RFC-compliant multipart emails, spam-word checks, DNS MX verification and human-like send delays. The duplicate guard is enforced inside the mailer and refuses to send if the send history can't be checked.
+- **Company Intel:** builds research profiles from open, official sources only. Emails are only those companies publish; nothing is guessed.
+- **Production-ready:** pinned dependencies, 125 tests, a multi-stage non-root Docker image with Xvfb, a Compose stack with authenticated MongoDB, and SHA-pinned GitHub Actions with gitleaks, Trivy, SBOM, provenance and cosign signing.
 
 ---
 
 ## 📂 Project Structure
 
 ```
-├── main.py                     # Master orchestrator & LinkedIn entry point
-├── config.py                   # Central configuration & profile loader
-├── requirements.txt            # Python dependencies
-├── .env.example                # Sample environment configuration template
-├── .gitignore                  # Production git ignore (protects cookies, PDFs, keys)
+├── main.py                     # Entry point: LinkedIn + routing (--wellfound/--naukri/--remote-radar/--company-intel)
+├── config.py                   # Shared config & profile loader (root .env < profile.env < shell env)
+├── requirements.txt            # Pinned runtime deps (Playwright version = Docker base image)
+├── requirements-dev.txt        # pytest, ruff
+├── pyproject.toml              # Project metadata, ruff & pytest config
+├── .env.example                # Every setting, documented
 │
-├── profiles/                   # Multi-Candidate Profiles
-│   ├── devops/
-│   │   └── profile.env         # DevOps, Cloud, Platform & SRE profile
-│   └── business_analyst/
-│       └── profile.env         # Business & Data Analyst profile
+├── profiles/
+│   ├── _template/profile.env.example   # Copy to profiles/<name>/profile.env
+│   └── <name>/profile.env              # Your profiles (gitignored)
 │
-├── wellfound/                  # Wellfound (AngelList) subsystem
-│   ├── main.py                 # Wellfound runner (--apply-only, --status, --limit)
-│   ├── config.py               # Wellfound settings & profile loader
-│   ├── database/
-│   │   └── mongo_handler.py    # Backlog queue, terminal statuses, cooldowns
-│   ├── scraper/
-│   │   ├── job_scraper.py      # Apollo GraphQL cache extractor (__NEXT_DATA__)
-│   │   └── auto_apply.py       # Modal filler, JS click dispatch, note generator
-│   ├── session/
-│   │   ├── session_manager.py  # Profile-aware cookie loader
-│   │   └── wf_cookies_*.json   # Saved session cookies per profile (gitignored)
-│   └── tools/
-│       ├── save_session.py     # Interactive login session saver (--profile <name>)
-│       ├── check_mongo_applied.py      # Quick DB status check
-│       └── sync_mongo_with_wellfound.py# Reconcile DB with live Wellfound applications
+├── scraper/  database/         # LinkedIn: post scraper, email extractor, sessions, MongoDB
+├── ai/                         # LLM fallback chain, email writer, relevance & Kubernetes filters
+├── mailer/
+│   ├── smtp_handler.py         # MIME mailer, signature, resume attachment
+│   ├── sent_registry.py        # Global "already emailed" guard (all platforms & profiles)
+│   └── email_verifier.py       # Syntax + DNS MX checks
 │
-├── scraper/                    # LinkedIn subsystem
-│   ├── linkedin_scraper.py     # Feed parser & scroll engine
-│   ├── email_extractor.py      # Regex & heuristic email parser
-│   └── session_manager.py      # Profile-aware LinkedIn cookie session
+├── wellfound/                  # Wellfound: Apollo-data scraper, auto-apply, role_filter.py, sessions, tools
+├── naukri/                     # Naukri: scraper, auto-apply + screening-form solver, sessions, tools
+├── remote_radar/               # Remote job boards: feed fetchers, filters, CSV export, outreach
+├── company_intel/              # Company research: sources, website resolver, extractors, enrichers
 │
-├── ai/                         # Multi-LLM Engine
-│   ├── llm_handler.py          # Unified Bedrock ➔ Gemini ➔ Groq ➔ Ollama fallback
-│   ├── ollama_handler.py       # Ollama integration
-│   └── relevance_filter.py     # Keyword & experience parser
-│
-├── mailer/                     # Email Dispatch Subsystem
-│   ├── smtp_handler.py         # Multi-part MIME SMTP mailer with PDF attachment
-│   └── email_verifier.py       # Syntax, disposable email, and DNS MX verifier
-│
-├── database/                   # LinkedIn MongoDB Handler
-│   └── mongo_handler.py        # Lead deduplication & email tracking
-│
-├── tools/
-│   └── export_cookies.py       # Interactive LinkedIn session exporter
-│
-└── assets/                     # Resumes and documents
-    └── *.pdf                   # Candidate PDF resumes (gitignored)
+├── tests/                      # 125 hermetic tests (MongoDB-backed ones use a throwaway DB)
+├── Dockerfile  compose.yaml  docker/entrypoint.sh  .dockerignore
+├── .github/workflows/          # ci.yml (lint/test/scan/build) · release.yml (GHCR + signing)
+├── .github/dependabot.yml
+├── tools/export_cookies.py     # LinkedIn login session saver
+├── assets/                     # Resumes (gitignored)
+└── exports/                    # CSV/JSON outputs (gitignored)
 ```
 
 ---
 
 ## 🛠️ Prerequisites
 
-1. **Python 3.10+**
-2. **MongoDB**: Running locally at `mongodb://localhost:27017` or via MongoDB Atlas.
-3. **Playwright Chromium**:
-   ```bash
-   playwright install chromium
-   ```
-4. **AI Provider (at least one)**:
-   - **Google Gemini**: Get an API key at [Google AI Studio](https://aistudio.google.com/).
-   - **AWS Bedrock**: AWS IAM credentials with Bedrock Claude model access.
-   - **GroqCloud / xAI**: Groq API key (`gsk_...`) or xAI Grok key.
-   - **Ollama**: Local instance running `ollama run gemma3:27b` or `gpt-oss:20b`.
-5. **Gmail SMTP App Password**:
-   - Generate a 16-character App Password at [Google App Passwords](https://myaccount.google.com/apppasswords).
+1. **Python 3.12+**
+2. **MongoDB:** local at `mongodb://localhost:27017` (e.g. `docker run -d --name mongodb -p 27017:27017 mongo:9.0`), MongoDB Atlas, or the bundled `compose.yaml`.
+3. **Playwright Chromium:** `python -m playwright install chromium`. Rerun it whenever the Playwright version in `requirements.txt` changes.
+4. **AI provider (at least one):**
+   - **Google Gemini:** API key from [Google AI Studio](https://aistudio.google.com/).
+   - **AWS Bedrock:** a Bedrock API key (`AWS_BEARER_TOKEN_BEDROCK`) with model access.
+   - **GroqCloud / xAI:** a Groq key (`gsk_...`) or an xAI Grok key.
+   - **Ollama:** a local instance, e.g. `ollama run gemma3:27b`.
+5. **Gmail SMTP App Password:** a 16-character App Password from [Google App Passwords](https://myaccount.google.com/apppasswords).
+6. *(Optional)* **Docker** for the containerised setup.
 
 ---
 
@@ -185,61 +146,64 @@ It automates the full recruitment lifecycle across **LinkedIn** and **Wellfound 
 
 ### 1. Installation
 
-```bash
+```powershell
 git clone https://github.com/sidharthhhh/job_applier.git
 cd job_applier
 
-# Create virtual environment
 python -m venv .venv
+.\.venv\Scripts\Activate.ps1          # Windows (PowerShell)
+# source .venv/bin/activate           # Linux / macOS
 
-# Activate virtual environment
-# Windows (PowerShell):
-.\.venv\Scripts\Activate.ps1
-# Linux / macOS:
-source .venv/bin/activate
-
-# Install dependencies & Playwright
 pip install -r requirements.txt
-playwright install chromium
+python -m playwright install chromium
 ```
 
-### 2. Configure Profiles
+### 2. Configure
 
-The project supports custom candidate profiles under `profiles/`:
-- `profiles/devops/profile.env`: DevOps, SRE, Cloud, Platform & AI Engineering.
-- `profiles/business_analyst/profile.env`: Customer Support/Success, Business & Data Analyst.
+```powershell
+copy .env.example .env                                     # shared settings: AI keys, MongoDB, defaults
+mkdir profiles\myname
+copy profiles\_template\profile.env.example profiles\myname\profile.env   # your identity, roles, SMTP, screening answers
+```
+Run every command with `--profile myname`. If you leave out `--profile`, the root `.env` is used as the default profile.
 
-You can also configure the root `.env` as the default profile:
-```bash
-copy .env.example .env     # Windows
-cp .env.example .env       # Linux / macOS
+### 3. First run (safe)
+
+```powershell
+python main.py --profile myname --test-smtp     # check your Gmail login works
+python main.py --profile myname --dry-run       # LinkedIn preview: nothing is sent
 ```
 
 ---
 
 ## 👤 Candidate Profile Setup
 
-Each profile under `profiles/<profile_name>/profile.env` supports independent configuration:
+Each profile under `profiles/<name>/profile.env` is one complete candidate setup (start from `profiles/_template/profile.env.example`):
 
 ```env
-# ── Identity & Resume ─────────────────────────────────────
+# ── Identity, pitch & resume (used in every email and form) ──
 YOUR_NAME=Candidate Name
-YOUR_ROLE=Business Analyst | Customer Support Specialist
+YOUR_ROLE=DevOps & Cloud Engineer
 YOUR_EXPERIENCE=2 years
-YOUR_LOCATION=Remote (Worldwide / Anywhere)
+YOUR_SKILLS=Kubernetes, Docker, AWS, Terraform, CI/CD, GitHub Actions, Prometheus, Grafana, Python, Linux
+YOUR_VALUE_PROPOSITION=One or two sentences on what you've built and run
 YOUR_MOBILE=+91 XXXXXXXXXX
-YOUR_NOTICE_PERIOD=Immediate joiner   # shown in emails only with --k8s
 YOUR_LINKEDIN=https://www.linkedin.com/in/profile/
-RESUME_PATH=assets/candidate_resume.pdf
+YOUR_NOTICE_PERIOD=Immediate joiner   # added to emails only with --k8s
+RESUME_PATH=assets/resume.pdf
 
-# ── Keywords & Targeting ──────────────────────────────────
+# ── What to target (per platform) ─────────────────────────
 MAX_TARGET_EXPERIENCE=3
-TARGET_ROLE_KEYWORDS=remote,customer support,customer success,business analyst,sql,power bi
-WELLFOUND_ROLE_SLUGS=customer-support,customer-success-manager,business-analyst,data-analyst
-WELLFOUND_LOCATION=remote
+TARGET_ROLE_KEYWORDS=devops,sre,kubernetes,terraform,aws,platform engineer    # LinkedIn/Naukri relevance
+EXCLUDE_TITLE_KEYWORDS=director,vp,principal,head of,chief
+LINKEDIN_SEARCH_QUERIES="#devops #hiring,hiring \"DevOps Engineer\" email"
+WELLFOUND_ROLE_SLUGS=devops-engineer,site-reliability-engineer,platform-engineer
+WF_TITLE_KEYWORDS=devops,sre,site reliability,platform engineer,cloud engineer   # Wellfound: title must match
+NAUKRI_KEYWORDS=devops engineer,aws devops engineer,site reliability engineer,terraform,grafana
+# RR_TITLE_KEYWORDS=devops,sre,platform,cloud     # Remote Radar title filter (DevOps/Cloud by default)
 
-# ── Database & Outbound Email ─────────────────────────────
-MONGO_DB=job_applier_candidate
+# ── Database & outbound email ─────────────────────────────
+MONGO_DB=job_applier_candidate        # profiles of the SAME person should share one DB (no duplicate applies/emails)
 SMTP_EMAIL=candidate@gmail.com
 SMTP_PASSWORD=your_16_digit_app_password
 WELLFOUND_EMAIL=candidate@gmail.com
@@ -262,6 +226,8 @@ CORE_SKILLS=                         # optional extra skills to claim full exper
 ```
 
 Every Naukri screening answer (CTC, notice days, experience per skill, contacts, location) is derived from these fields and `YOUR_*`. Nothing personal is hardcoded in the code. Skills in `YOUR_SKILLS`, words from `YOUR_ROLE` (e.g. DevOps, Cloud, Platform, MLOps) and `CORE_SKILLS` get your full experience years. Other skills get `OTHER_SKILL_YEARS`. Unknown numeric/ID fields (pincode, PAN, dates) are left blank rather than guessed. Optional `screening_qa.json` at the project root can override specific questions (`{"keyword_qa_rules": [{"keywords": ["bond"], "answer": "No"}]}`).
+
+**Two tracks, one person:** create one profile per job track and point both at the same `MONGO_DB`. For example, `sidharth` (DevOps/Cloud) and `sidharth_fullstack` (backend/Node.js/system design) each get their own role, skills, pitch and targets. Application history, email cooldowns and the no-repeat guard are shared, so no company or recruiter is contacted twice. Saved logins (`session/<profile>/cookies.json`, `naukri_cookies_<profile>.json`) can be copied between them.
 
 ---
 
@@ -306,7 +272,7 @@ Saved session cookies allow the automator to run completely headlessly without r
 python tools/export_cookies.py
 
 # For a specific profile:
-python tools/export_cookies.py --profile business_analyst
+python tools/export_cookies.py --profile devops
 ```
 
 ### Wellfound Session
@@ -315,7 +281,7 @@ python tools/export_cookies.py --profile business_analyst
 python wellfound/tools/save_session.py
 
 # For a specific profile:
-python wellfound/tools/save_session.py --profile business_analyst
+python wellfound/tools/save_session.py --profile devops
 ```
 *A browser will open. Log in to your account, verify the feed loads, then press **Enter** in your terminal. Cookies are saved to `wellfound/session/wf_cookies_<profile>.json`.*
 
@@ -392,6 +358,8 @@ python remote_radar/main.py --help
 | Remote Radar — Kubernetes only ☸️ | `python main.py --remote-radar --profile devops --k8s` |
 | Save LinkedIn login session | `python tools/export_cookies.py --profile devops` |
 | Save Wellfound login session | `python wellfound/tools/save_session.py --profile devops` |
+| **Company Intel**: founders, socials, public emails, funding, open jobs of YC infra startups | `python main.py --company-intel --profile devops` |
+| Company Intel for specific companies | `python main.py --company-intel --domain posthog.com --domain supabase.com` |
 | Save Naukri login session | `python naukri/tools/save_session.py --profile devops` |
 
 ---
@@ -493,6 +461,23 @@ Scrapes fresh listings, saves to MongoDB, applies to matches, and cold-emails re
 python wellfound/main.py --profile devops
 ```
 
+#### Only your roles are scraped and applied to
+A Wellfound job counts as yours only when its **title** matches. Words in the description don't count; they used to make Sales or Support posts "relevant".
+1. The title contains one of your desired role words, `WF_TITLE_KEYWORDS`, as whole words. If you don't set them, they're derived from `WELLFOUND_ROLE_SLUGS` (e.g. `devops-engineer` → "devops").
+2. The title has no excluded word:
+   - seniority (senior/staff/lead/principal/head/director/manager/architect) when you target ≤3 years; "Junior"/"Associate" overrides it
+   - non-engineering roles (sales, support, recruiting, design, marketing, devrel, volunteer…)
+   - your `WF_EXCLUDE_TITLE_KEYWORDS` / `EXCLUDE_TITLE_KEYWORDS`
+   - words that are part of **your own** desired roles are never excluded, so a Customer Success profile can target "Customer Success Manager" and "Customer Support Specialist" while a DevOps profile still skips managers and support roles
+3. Minimum experience is ≤ `MAX_TARGET_EXPERIENCE`, and the job is remote if `WELLFOUND_LOCATION=remote`.
+
+Scraping saves **only** these jobs, including each company's Wellfound slug and one-line pitch (`company_slug`, `company_concept`), which Company Intel uses. `--status` shows your desired titles and how many backlog jobs match. `--all-roles` bypasses the filter.
+```env
+# profiles/<name>/profile.env
+WELLFOUND_ROLE_SLUGS=devops-engineer,site-reliability-engineer,cloud-engineer,platform-engineer
+WF_TITLE_KEYWORDS=devops,sre,site reliability,platform engineer,cloud engineer,infrastructure engineer,kubernetes,mlops
+```
+
 #### Scrape Fresh Jobs Only
 ```powershell
 python wellfound/main.py --profile devops --scrape-only
@@ -557,6 +542,8 @@ Searches Naukri with `NAUKRI_KEYWORDS`, keeps jobs matching your keywords, senio
 
 Requires a saved Naukri session (`python naukri/tools/save_session.py --profile devops`). The browser runs **visible** by default because Naukri blocks headless browsers.
 
+**How many jobs:** every keyword in `NAUKRI_KEYWORDS` is a separate search. `NAUKRI_PAGES_PER_SEARCH` sets how many result pages each search reads, and `NAUKRI_MAX_POSTS_PER_KEYWORD` caps jobs **per keyword** (each keyword gets its own budget). `NAUKRI_FRESHNESS_DAYS` sets how recent jobs must be. A wide setup (~28 keywords × 5 pages × 30 days) collects many more jobs but takes 20–30 minutes to scrape. Applying is still capped by `NAUKRI_MAX_APPLIES_PER_DAY` and by Naukri's own daily limit.
+
 ```powershell
 python main.py --naukri --profile devops --dry-run                 # 1. preview: scrape + filter (saves jobs to DB), list jobs it WOULD apply to, preview emails
 python main.py --naukri --profile devops                           # 2. full run
@@ -615,7 +602,61 @@ Jobs restricted to a region (US-only, EU-only…) and senior/staff/lead titles a
 
 ---
 
-### 5. Login Session Tools
+### 5. Company Intel (`--company-intel`)
+
+Researches startups for outreach. **Where companies come from** (`--source`):
+
+| `--source` | Companies | Notes |
+|---|---|---|
+| `yc` (default) | Hiring YC startups matching your field | YC open dataset (yc-oss) |
+| `wellfound` | Startups from the jobs your **Wellfound automator already scraped** (~730 companies) | No extra Wellfound requests. Adds team size, pay, pitch and Wellfound link |
+| `boards` | Companies hiring on **Himalayas, WeWorkRemotely, Remotive, Jobicy, RemoteOK, Working Nomads, Arbeitnow, HN "Who is hiring"** | Live via Remote Radar's fetchers. `--sources himalayas,weworkremotely` picks boards |
+| `all` | All of the above, **merged**: one profile per company with every source and job | |
+| `--domain` / `--domains-file` | Exactly the companies you name | |
+
+For `wellfound` / `boards`, only companies with at least one job matching **your** roles are kept, ranked by number of matching openings. Boards list company *names*, so the website is found automatically:
+1. an apply link on the company's own site
+2. Clearbit's public company autocomplete
+3. Wikidata
+
+Every candidate is **verified** (the homepage must mention the company by name) and cached. Companies whose website can't be found still appear in the export with their listed jobs.
+
+For each company it collects:
+
+| Data | Source |
+|---|---|
+| Name, description, YC batch/stage, team size, regions, founding date, location | YC open dataset ([yc-oss](https://github.com/yc-oss/api), updated daily) + the site's own schema.org data |
+| **Founders** + their **LinkedIn / X / GitHub** | Wikidata (CC0 open data, reliable) · the site's schema.org `founder` data (reliable) · team/about pages (best-effort) |
+| **Public emails** (careers@, founders@, hello@…) | Only addresses the company publishes itself: website, schema.org, GitHub org. **Nothing is guessed.** Each is tagged role/personal/external with an MX (mail server) check |
+| Company socials | LinkedIn, X, GitHub, Instagram, YouTube, Facebook, Crunchbase, Wellfound links on the site |
+| **Open jobs** (filtered to your roles) | Official public job-board APIs: Greenhouse, Lever, Ashby (found from the careers page, or by trying the company's name) |
+| Funding / valuation | Funding the company mentions itself ("raised $20M Series A") + market cap from Wikidata (public companies). *There is no free source for private-startup valuations.* |
+
+Polite by design: obeys `robots.txt`, 1 request/second per site, at most 8 pages per site, identifies itself, and works in parallel across companies. Results are saved to MongoDB (`company_profiles`, one document per domain; website lookups are cached in `company_domain_cache`, and misses are retried after 3 days) and exported to `exports/company_intel_*.csv` (opens in Excel) + `.json`.
+
+```powershell
+python main.py --company-intel --profile sidharth                          # 25 hiring YC infra/DevOps startups (remote/India)
+python main.py --company-intel --profile sidharth --source wellfound      # startups from your scraped Wellfound jobs
+python main.py --company-intel --profile sidharth --source boards         # companies hiring on Himalayas, WWR, Remotive…
+python main.py --company-intel --profile sidharth --source boards --sources himalayas,weworkremotely
+python main.py --company-intel --profile sidharth --source all --limit 100  # everything, merged per company
+python main.py --company-intel --profile sidharth --limit 100              # more companies
+python main.py --company-intel --profile sidharth --keywords devops,kubernetes,observability --regions Remote,India
+python main.py --company-intel --profile sidharth --all-companies          # include YC companies not currently hiring
+python main.py --company-intel --domain posthog.com --domain supabase.com  # specific companies
+python main.py --company-intel --domains-file companies.txt                # your own list (one domain per line)
+python main.py --company-intel --profile sidharth --refresh                # re-research ones done in the last 14 days
+python main.py --company-intel --status                                    # stored counts
+python main.py --company-intel --export-only                               # export everything stored
+```
+
+Settings (optional, in your profile env): `CI_SOURCE` (yc/wellfound/boards/all), `CI_BOARDS`, `CI_BOARD_SEARCH_KEYWORDS`, `CI_COMPANY_KEYWORDS`, `CI_REGIONS`, `CI_LIMIT`, `CI_JOB_KEYWORDS`, `CI_MAX_TEAM_SIZE`, `CI_WORKERS`, `CI_MAX_PAGES_PER_SITE`, `CI_REFRESH_DAYS`, `CI_USE_WIKIDATA`, `CI_USE_GITHUB`, `GITHUB_TOKEN` (raises the GitHub API limit from 60 to 5,000 per hour).
+
+> Use the contacts responsibly: personalised, relevant outreach only. Respect each site's terms and data-protection laws (GDPR/DPDP). Company Intel doesn't send emails itself.
+
+---
+
+### 6. Login Session Tools
 
 ```powershell
 python tools/export_cookies.py                          # LinkedIn, default profile
@@ -628,7 +669,7 @@ python naukri/tools/save_session.py --profile devops    # Naukri, named profile
 
 ---
 
-### 6. Recommended Daily Routine
+### 7. Recommended Daily Routine
 
 ```powershell
 docker start mongodb
@@ -649,6 +690,12 @@ python main.py --naukri --profile devops --k8s --limit 20
 # Remote Radar — worldwide remote / contract
 python main.py --remote-radar --profile devops --dry-run
 python main.py --remote-radar --profile devops
+
+# Recruiter emails still waiting (never-emailed only; repeats are blocked automatically)
+python main.py --profile devops --email-only
+
+# Company research for outreach (weekly)
+python main.py --company-intel --profile devops --source all --limit 50
 ```
 
 ---
@@ -722,7 +769,7 @@ The image is a batch job, so schedule it with your OS:
 
 | Workflow | Trigger | What it does |
 |---|---|---|
-| **CI** (`.github/workflows/ci.yml`) | Push to `feature/**`, `fix/**`, PRs to `main`, manual | 1. **gitleaks** secret scan of the full history<br>2. **ruff** lint + **pytest** (60 hermetic tests) on Python 3.12 & 3.13<br>3. **hadolint** Dockerfile lint<br>4. Image build (BuildKit + GitHub cache) + smoke tests: CLI starts, runs as non-root, Chromium launches headless & headed, **no secrets/personal files in the image**<br>5. **Trivy** CVE scan, uploaded to GitHub Security. Fails on fixable CRITICAL vulnerabilities. |
+| **CI** (`.github/workflows/ci.yml`) | Push to `feature/**`, `fix/**`, PRs to `main`, manual | 1. **gitleaks** secret scan of the full history<br>2. **ruff** lint + **pytest** (125 tests, with a throwaway MongoDB service for the duplicate-email guard) on Python 3.12 & 3.13<br>3. **hadolint** Dockerfile lint<br>4. Image build (BuildKit + GitHub cache) + smoke tests: CLI starts, runs as non-root, Chromium launches headless & headed, **no secrets/personal files in the image**<br>5. **Trivy** CVE scan, uploaded to GitHub Security. Fails on fixable CRITICAL vulnerabilities. |
 | **Release** (`.github/workflows/release.yml`) | Push to `main`, tags `v*.*.*`, manual | Runs CI as a gate, then builds and pushes to **GHCR** with tags (`latest`, `main`, `sha-xxxx`, semver), attaches **SBOM + SLSA provenance**, and **signs the image with cosign** (keyless, GitHub OIDC). |
 | **Dependabot** (`.github/dependabot.yml`) | Weekly | Grouped update PRs for pip, the Docker base image, Compose images and GitHub Actions |
 
@@ -765,7 +812,10 @@ pytest
 ## 🔒 Security & Best Practices
 
 - **Zero Accidental Leaks**: Profile files (`profiles/*`), credentials (`.env`), session cookies (`*cookies*.json`), and resumes (`assets/*.pdf`) are protected by `.gitignore`.
-- **Safe Outbound Limits**: Default safety caps (`WF_MAX_APPLIES_PER_DAY=40`, `MAX_EMAILS_PER_DAY=30`) prevent account restrictions or spam flagging.
+- **Safe Outbound Limits**: Default caps (`WF_MAX_APPLIES_PER_DAY=40`, `NAUKRI_MAX_APPLIES_PER_DAY=40`, `MAX_EMAILS_PER_DAY`) prevent account restrictions or spam flagging.
+- **No Repeat Emails**: `mailer/sent_registry.py` checks every platform's and profile's send history (plus a global ledger) before each email. If MongoDB is unreachable, nothing is sent.
+- **Secrets Stay Local**: `.env`, profiles, resumes, cookies and exports are gitignored *and* excluded from the Docker image. CI runs a gitleaks secret scan on every push.
+- **Polite Research**: Company Intel respects robots.txt, rate-limits per site and only collects contact details companies publish themselves.
 - **Compliance**: Adhere to the Terms of Service of respective platforms and email regulations (CAN-SPAM, GDPR).
 
 ---
