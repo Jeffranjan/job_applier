@@ -28,6 +28,7 @@ exports/
 # ── VCS, CI, editor, OS ───────────────────────────────────
 .git/
 .github/
+trivy-secret.yaml
 .gitignore
 .dockerignore
 .vscode/

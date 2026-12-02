@@ -52,6 +52,8 @@ a.jpeg
 *.doc
 !assets/.gitkeep
 !assets/README.txt
+# private feature plans (never committed)
+assets/ASSISTED_AI_MODE_PLAN.md
 
 # ─── Python Virtual Environment & Bytecode ──────────────────
 venv/

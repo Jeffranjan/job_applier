@@ -295,7 +295,7 @@ GEMINI_API_KEY=AIzaSy...
 GEMINI_MODEL=gemini-2.5-flash
 
 # ── Groq / xAI Grok Configuration ────────────────────────
-# Works with GroqCloud (gsk_...) or xAI (xai-...) keys automatically:
+# GroqCloud and xAI both work: the provider is detected from the key itself.
 GROK_API_KEY=gsk_...
 GROK_MODEL=openai/gpt-oss-120b
 
