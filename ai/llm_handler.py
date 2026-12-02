@@ -246,11 +246,13 @@ class _ProviderRateState:
 _BEDROCK_STATE = _ProviderRateState("Bedrock", pacing_sec=2.5)
 _GEMINI_STATE = _ProviderRateState("Gemini", pacing_sec=4.2)
 _GROK_STATE = _ProviderRateState("Grok", pacing_sec=1.5)
+_OPENAI_STATE = _ProviderRateState("OpenAI", pacing_sec=1.0)
 
 
 def _is_daily_quota_error(err_msg: str) -> bool:
     low = err_msg.lower()
-    return any(tok in low for tok in ("tokens per day", "requests per day", "perday", "daily"))
+    # also OpenAI's out-of-credit 429 ("insufficient_quota"): retrying can't succeed this run
+    return any(tok in low for tok in ("tokens per day", "requests per day", "perday", "daily", "insufficient_quota"))
 
 
 def _post_with_rate_limit(
@@ -469,6 +471,47 @@ def _call_grok(prompt: str, max_tokens: int = 600, temperature: float = 0.7, ret
     )
 
 
+_OPENAI_REASONING_PREFIXES = ("gpt-5", "o1", "o3", "o4")
+
+
+def _call_openai(prompt: str, max_tokens: int = 600, temperature: float = 0.7, retries: int = 3) -> str | None:
+    """Call the OpenAI (ChatGPT) Chat Completions API with OPENAI_API_KEY."""
+    api_key = Config.OPENAI_API_KEY
+    if not api_key:
+        if not _OPENAI_STATE.circuit_open:
+            print("[OpenAI] OPENAI_API_KEY is not configured")
+            _OPENAI_STATE.circuit_open = True
+        return None
+
+    model = Config.OPENAI_MODEL
+    payload: dict = {"model": model, "messages": [{"role": "user", "content": prompt}]}
+    if model.lower().startswith(_OPENAI_REASONING_PREFIXES):
+        # reasoning models: fixed sampling, and hidden reasoning tokens count toward the completion limit
+        payload["max_completion_tokens"] = max(max_tokens, 4000)
+    else:
+        payload["max_completion_tokens"] = max_tokens
+        payload["temperature"] = temperature
+    return _post_with_rate_limit(
+        _OPENAI_STATE,
+        url=f"{Config.OPENAI_BASE_URL}/chat/completions",
+        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+        payload=payload,
+        model_label=f"OpenAI:{model}",
+        extract_fn=_extract_grok_text,   # same chat/completions response shape
+        retries=retries,
+    )
+
+
+def _call_claude(prompt: str, max_tokens: int = 600, temperature: float = 0.7) -> str | None:
+    """Claude via the official Anthropic SDK (ai/claude_provider.py). temperature is not used by current models."""
+    try:
+        from ai import claude_provider
+    except ImportError:
+        print("[Claude] The 'anthropic' package is not installed — run: pip install -r requirements.txt")
+        return None
+    return claude_provider.generate(prompt, Config, max_tokens=max_tokens)
+
+
 def _call_ollama(prompt: str, max_tokens: int = 600, temperature: float = 0.7, retries: int = 2) -> str | None:
     """Call local/remote Ollama API with retry logic."""
     for attempt in range(1, retries + 1):
@@ -503,48 +546,34 @@ def _call_ollama(prompt: str, max_tokens: int = 600, temperature: float = 0.7, r
 
 
 def _provider_model_name(provider: str) -> str:
-    if provider == "bedrock":
-        return Config.BEDROCK_MODEL_ID
-    if provider == "gemini":
-        return Config.GEMINI_MODEL
-    if provider == "grok":
-        return Config.GROK_MODEL
-    return Config.OLLAMA_MODEL
+    return Config.provider_model(provider) or provider
+
+
+_PROVIDER_CALLS = {
+    "bedrock": _call_bedrock,
+    "gemini": _call_gemini,
+    "claude": _call_claude,
+    "openai": _call_openai,
+    "grok": _call_grok,
+    "ollama": _call_ollama,
+}
 
 
 def _call_provider(provider: str, prompt: str, max_tokens: int, temperature: float) -> str | None:
-    if provider == "bedrock":
-        return _call_bedrock(prompt, max_tokens=max_tokens, temperature=temperature)
-    if provider == "gemini":
-        return _call_gemini(prompt, max_tokens=max_tokens, temperature=temperature)
-    if provider == "grok":
-        return _call_grok(prompt, max_tokens=max_tokens, temperature=temperature)
-    if provider == "ollama":
-        return _call_ollama(prompt, max_tokens=max_tokens, temperature=temperature)
-    return None
+    fn = _PROVIDER_CALLS.get(provider)
+    return fn(prompt, max_tokens=max_tokens, temperature=temperature) if fn else None
 
 
 def _generate_text(prompt: str, max_tokens: int, temperature: float) -> tuple[str | None, str]:
     """
-    Dispatch text generation with automatic multi-tier fallback:
-    Primary -> Primary Fallback (e.g. Gemini) -> Grok (if configured) -> Ollama -> Templates
-    Returns: (generated_text_or_None, provider_name_used)
+    Try each provider in Config.ai_provider_chain() until one returns text (then templates).
+    The chain honours ENABLE_<PROVIDER> switches, AI_PROVIDER / AI_FALLBACK_PROVIDER order,
+    and AI_PROVIDERS / --ai for an exact per-run list. Returns: (text_or_None, provider_used).
     """
-    primary = Config.AI_PROVIDER
-    fallback = Config.AI_FALLBACK_PROVIDER
-
-    # Build ordered providers list without duplicates
-    providers: list[str] = [primary]
-    if fallback and fallback not in ("none", primary):
-        providers.append(fallback)
-
-    # If Grok is configured with an API key and not already in chain, add right behind Gemini
-    if Config.GROK_API_KEY and "grok" not in providers:
-        providers.append("grok")
-
-    # If Ollama is available and not in chain, add as last local option
-    if "ollama" not in providers and getattr(Config, "OLLAMA_BASE_URL", ""):
-        providers.append("ollama")
+    providers = Config.ai_provider_chain()
+    if not providers:
+        print("[AI] ⚠️  No AI provider is enabled and configured — using templates")
+        return None, "templates"
 
     for idx, provider in enumerate(providers):
         if idx > 0:
@@ -553,7 +582,7 @@ def _generate_text(prompt: str, max_tokens: int, temperature: float) -> tuple[st
         if result:
             return result, provider
 
-    return None, primary
+    return None, providers[0]
 
 
 def generate_text(prompt: str, max_tokens: int = 200, temperature: float = 0.3) -> str | None:
@@ -1243,23 +1272,70 @@ def check_grok_status() -> dict:
         }
 
 
+def check_openai_status() -> dict:
+    """OpenAI readiness via GET /models (no tokens spent)."""
+    model_id = Config.OPENAI_MODEL
+    base = {"provider": "openai", "configured_model": model_id, "available_models": []}
+    if not Config.OPENAI_API_KEY:
+        return {**base, "running": False, "model_available": False, "note": "OPENAI_API_KEY is not set"}
+    try:
+        resp = _SESSION.get(f"{Config.OPENAI_BASE_URL}/models/{urllib.parse.quote(model_id, safe='')}",
+                            headers={"Authorization": f"Bearer {Config.OPENAI_API_KEY}"}, timeout=8)
+        if resp.status_code == 200:
+            return {**base, "running": True, "model_available": True, "note": "Connected to OpenAI API"}
+        return {**base, "running": resp.status_code != 401, "model_available": False,
+                "note": f"OpenAI API returned HTTP {resp.status_code}"}
+    except Exception as e:
+        return {**base, "running": False, "model_available": False, "note": f"Cannot reach OpenAI API: {e}"}
+
+
+def check_claude_status() -> dict:
+    """Claude readiness via the Models API (no tokens spent)."""
+    model_id = Config.CLAUDE_MODEL
+    base = {"provider": "claude", "configured_model": model_id, "available_models": []}
+    try:
+        import anthropic
+
+        from ai import claude_provider
+        claude_provider._get_client(Config).models.retrieve(model_id)
+        return {**base, "running": True, "model_available": True, "note": "Connected to Anthropic API"}
+    except ImportError:
+        return {**base, "running": False, "model_available": False, "note": "'anthropic' package not installed"}
+    except anthropic.AuthenticationError:
+        return {**base, "running": False, "model_available": False, "note": "ANTHROPIC_API_KEY is invalid or missing"}
+    except anthropic.NotFoundError:
+        return {**base, "running": True, "model_available": False, "note": f"Model '{model_id}' not found"}
+    except anthropic.APIConnectionError:
+        return {**base, "running": False, "model_available": False, "note": "Cannot reach the Anthropic API"}
+    except anthropic.AnthropicError as e:
+        return {**base, "running": False, "model_available": False, "note": f"Anthropic API: {e}"}
+    except TypeError:   # SDK: no credentials resolved
+        return {**base, "running": False, "model_available": False, "note": "ANTHROPIC_API_KEY is not set"}
+
+
+_STATUS_CHECKS = {
+    "bedrock": lambda: check_bedrock_status(),
+    "gemini": lambda: check_gemini_status(),
+    "grok": lambda: check_grok_status(),
+    "ollama": lambda: check_ollama_status(),
+    "openai": check_openai_status,
+    "claude": check_claude_status,
+}
+
+
 def _check_provider_status(provider: str) -> dict:
-    if provider == "gemini":
-        return check_gemini_status()
-    if provider == "grok":
-        return check_grok_status()
-    if provider == "ollama":
-        return check_ollama_status()
-    return check_bedrock_status()
+    return _STATUS_CHECKS.get(provider, _STATUS_CHECKS["bedrock"])()
 
 
 def check_llm_status() -> dict:
-    """Check connectivity/readiness for primary AI provider, fallback, and Grok."""
-    status = _check_provider_status(Config.AI_PROVIDER)
-    fallback = Config.AI_FALLBACK_PROVIDER
-    if fallback and fallback not in ("none", Config.AI_PROVIDER):
-        status["fallback"] = _check_provider_status(fallback)
-    if Config.GROK_API_KEY and Config.AI_PROVIDER != "grok" and fallback != "grok":
-        status["grok_safety_net"] = check_grok_status()
+    """Readiness of the first provider in the chain, plus every later one under 'chain'."""
+    chain = Config.ai_provider_chain()
+    if not chain:
+        return {"provider": "none", "running": False, "configured_model": "", "model_available": False,
+                "available_models": [], "note": "No AI provider enabled/configured — templates only", "chain": []}
+    status = _check_provider_status(chain[0])
+    status["chain"] = [{"provider": p, **_check_provider_status(p)} for p in chain[1:]]
+    if len(chain) > 1:
+        status["fallback"] = status["chain"][0]
     return status
 

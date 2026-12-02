@@ -102,17 +102,22 @@ def _generate_intro_note(job: dict, your_name: str, your_role: str,
         "Be direct, articulate, and emphasize your matching skills, measurable impact, or relevant domain expertise."
     )
 
-    # 1. Try unified LLM handler (Bedrock / Gemini / Grok)
+    # 1. Shared AI chain (honours ENABLE_* switches and --ai)
+    ollama_on = False
     try:
         from ai.llm_handler import _generate_text
+        from config import Config as _Base
+        ollama_on = "ollama" in _Base.ai_provider_chain()
         text, _ = _generate_text(prompt, max_tokens=150, temperature=0.7)
         if intro_note_is_safe(text, max_words):
             return text.strip()
     except Exception:
         pass
 
-    # 2. Try Ollama if running
+    # 2. Wellfound's own Ollama model — only when Ollama is switched on (ENABLE_OLLAMA / --ai)
     try:
+        if not ollama_on:
+            raise RuntimeError("ollama disabled")
         resp = requests.post(
             f"{ollama_base}/api/generate",
             json={"model": ollama_model, "prompt": prompt,

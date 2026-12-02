@@ -152,7 +152,7 @@ class RemoteRadarConfig:
             print("  Role Focus       : ☸️  KUBERNETES ONLY (--kubernetes)")
         print(f"  Max Target Exp   : <= {cls.MAX_TARGET_EXPERIENCE:.1f} years")
         print(f"  Contract Priority: {'✅ Yes' if cls.CONTRACT_FIRST else 'No'}")
-        print(f"  AI Provider      : {BaseConfig.AI_PROVIDER} (fallback: {BaseConfig.AI_FALLBACK_PROVIDER})")
+        print(f"  AI chain         : {BaseConfig.ai_chain_label()}")
         print(f"  Candidate        : {cls.YOUR_NAME} ({cls.YOUR_ROLE})")
         print(f"  SMTP Email       : {cls.SMTP_EMAIL}")
         print(f"  MongoDB DB       : {cls.MONGO_DB}")

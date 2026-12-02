@@ -31,8 +31,9 @@ A multi-platform job search automation suite. It finds jobs that fit your profil
 - **Remote Radar** (`--remote-radar`): DevOps/Cloud/SRE jobs from 8 public job boards, keeping only roles open worldwide or to India. Supports `--sources`, `--title`, `--open` and `--k8s`, and writes a separate CSV per run type.
 - **Company Intel** (`--company-intel`): researches companies from YC, Wellfound and the job boards (merged per company) or from your own list, collecting founders with LinkedIn/X/GitHub, public emails, socials, funding mentions, open jobs, plus **company & product information** and **AI outreach** (one personalised email per company to a founder or company inbox, never repeated, 30 s+ gaps): products and features, pricing, open-source projects, and an AI summary of what they build and how you fit.
 - **Kubernetes mode** (`--k8s`) for LinkedIn, Naukri and Remote Radar, with an "immediate joiner" line added to emails only in this mode.
+- **Claude & ChatGPT** join Bedrock, Gemini, Grok and Ollama. Switch each provider on or off with `ENABLE_<NAME>`, or pick them per run with `--ai claude,openai`. See [AI Provider Setup](#-ai-provider--fallback-setup).
 - **Multiple tracks per person:** e.g. `sidharth` (DevOps) and `sidharth_fullstack` (backend/Node.js/system design) sharing one history.
-- **Docker + CI/CD:** non-root Playwright image with Xvfb, a Compose stack with authenticated MongoDB, and GitHub Actions for lint, 212 tests, gitleaks, Trivy, a signed GHCR release, and Dependabot.
+- **Docker + CI/CD:** non-root Playwright image with Xvfb, a Compose stack with authenticated MongoDB, and GitHub Actions for lint, 478 tests, gitleaks, Trivy, a signed GHCR release, and Dependabot.
 - **AI guardrails everywhere:** untrusted job/company text can't steer the AI, and unsafe AI output (secrets, placeholders, injected text, stray contact details) never reaches an email or an application form. See [Security](#-security--best-practices).
 - **MIT `LICENSE`** with ownership details.
 
@@ -87,7 +88,7 @@ A multi-platform job search automation suite. It finds jobs that fit your profil
 - **Native auto-apply with status tracking:** `applied`, `external_ats`, `ineligible`, `not_available`, `already_applied`, `failed` (retry with `--retry-failed`). Naukri detects its real daily-limit notice and stops cleanly.
 - **Deliverability:** RFC-compliant multipart emails, spam-word checks, DNS MX verification and human-like send delays. The duplicate guard is enforced inside the mailer and refuses to send if the send history can't be checked.
 - **Company Intel:** builds research profiles from open, official sources only. Emails are only those companies publish; nothing is guessed.
-- **Production-ready:** pinned dependencies, 212 tests, a multi-stage non-root Docker image with Xvfb, a Compose stack with authenticated MongoDB, and SHA-pinned GitHub Actions with gitleaks, Trivy, SBOM, provenance and cosign signing.
+- **Production-ready:** pinned dependencies, 478 tests, a multi-stage non-root Docker image with Xvfb, a Compose stack with authenticated MongoDB, and SHA-pinned GitHub Actions with gitleaks, Trivy, SBOM, provenance and cosign signing.
 
 ---
 
@@ -117,7 +118,7 @@ A multi-platform job search automation suite. It finds jobs that fit your profil
 ├── remote_radar/               # Remote job boards: feed fetchers, filters, CSV export, outreach
 ├── company_intel/              # Company research: sources, website resolver, extractors, enrichers
 │
-├── tests/                      # 212 hermetic tests (MongoDB-backed ones use a throwaway DB)
+├── tests/                      # 478 hermetic tests (MongoDB-backed ones use a throwaway DB)
 ├── Dockerfile  compose.yaml  docker/entrypoint.sh  .dockerignore
 ├── .github/workflows/          # ci.yml (lint/test/scan/build) · release.yml (GHCR + signing)
 ├── .github/dependabot.yml
@@ -244,14 +245,50 @@ Every Naukri screening answer (CTC, notice days, experience per skill, contacts,
 
 ## 🤖 AI Provider & Fallback Setup
 
-Configure your primary and fallback AI models in `.env` or `profile.env`:
+Six providers are supported: **AWS Bedrock, Gemini, Claude (Anthropic), ChatGPT (OpenAI), Grok/Groq, and Ollama**. Every AI call (emails, Naukri answers, Wellfound notes, Company Intel summaries and outreach) tries them in order; the first answer that passes the guardrails is used, and if none answers, your profile templates are used.
+
+**Switch each provider on or off** in `.env`:
+
+| Provider | Switch | Default | Needs |
+|---|---|---|---|
+| Bedrock | `ENABLE_BEDROCK` | on | `AWS_BEARER_TOKEN_BEDROCK` |
+| Gemini | `ENABLE_GEMINI` | on | `GEMINI_API_KEY` |
+| **Claude** | `ENABLE_CLAUDE` | **off** | `ANTHROPIC_API_KEY` (model `CLAUDE_MODEL`, default `claude-opus-5-5`) |
+| **ChatGPT** | `ENABLE_OPENAI` | **off** | `OPENAI_API_KEY` (model `OPENAI_MODEL`, default `gpt-4.1-mini`) |
+| Grok / Groq | `ENABLE_GROK` | on | `GROK_API_KEY` |
+| Ollama | `ENABLE_OLLAMA` | on | a running Ollama (`OLLAMA_BASE_URL`) |
+
+A provider that's switched on but has no key is skipped. **Order:** `AI_PROVIDER` first, then `AI_FALLBACK_PROVIDER`, then any provider you switched on with `ENABLE_<NAME>=true`, then Grok and Ollama, the same as before. **With no switches set, the order is exactly what it was before Claude/ChatGPT were added.** A test checks this against the old code for 240 setting combinations.
+
+**Pick providers for one run** with `--ai` (exact order; listing a provider turns it on for that run):
+
+```bash
+python main.py --linkedin --profile sidharth --ai claude,openai          # Claude, then ChatGPT
+python main.py --naukri --profile sidharth --ai chatgpt,gemini           # aliases: chatgpt=openai, anthropic=claude
+python main.py --company-intel --outreach --dry-run --ai claude          # Claude only (then templates)
+```
+
+The same can be fixed for every run with `AI_PROVIDERS=claude,openai,gemini` in `.env`. Each run prints the active chain and every provider's on/off and key status (keys are never printed).
+
+**Claude notes:** it uses the official `anthropic` SDK. `CLAUDE_EFFORT` (`low` by default) sets how much it thinks, and `low` keeps short emails fast and cheap. On models that support it, a request declined by Claude's safety checks is retried on a fallback Claude model automatically; if it's still declined, the next provider in the chain is used. **ChatGPT notes:** `gpt-5*` / `o*` reasoning models are handled automatically (no temperature, extra room for reasoning tokens).
 
 ```env
-# Primary Provider: bedrock | gemini | grok | ollama
+# Primary Provider: bedrock | gemini | claude | openai | grok | ollama
 AI_PROVIDER=bedrock
 
 # Automatic Fallback if primary fails or runs out of quota
 AI_FALLBACK_PROVIDER=gemini
+
+# ── On/off switches ───────────────────────────────────────
+ENABLE_CLAUDE=true
+ENABLE_OPENAI=true
+
+# ── Claude & ChatGPT ──────────────────────────────────────
+ANTHROPIC_API_KEY=sk-ant-...
+CLAUDE_MODEL=claude-opus-5-5
+CLAUDE_EFFORT=low
+OPENAI_API_KEY=sk-...
+OPENAI_MODEL=gpt-4.1-mini
 
 # ── Gemini Configuration ──────────────────────────────────
 GEMINI_API_KEY=AIzaSy...
@@ -807,7 +844,7 @@ The image is a batch job, so schedule it with your OS:
 
 | Workflow | Trigger | What it does |
 |---|---|---|
-| **CI** (`.github/workflows/ci.yml`) | Push to `feature/**`, `fix/**`, PRs to `main`, manual | 1. **gitleaks** secret scan of the full history<br>2. **ruff** lint + **pytest** (212 tests, with a throwaway MongoDB service for the duplicate-email guard) on Python 3.12 & 3.13<br>3. **hadolint** Dockerfile lint<br>4. Image build (BuildKit + GitHub cache) + smoke tests: CLI starts, runs as non-root, Chromium launches headless & headed, **no secrets/personal files in the image**<br>5. **Trivy** CVE scan, uploaded to GitHub Security. Fails on fixable CRITICAL vulnerabilities. |
+| **CI** (`.github/workflows/ci.yml`) | Push to `feature/**`, `fix/**`, PRs to `main`, manual | 1. **gitleaks** secret scan of the full history<br>2. **ruff** lint + **pytest** (478 tests, with a throwaway MongoDB service for the duplicate-email guard) on Python 3.12 & 3.13<br>3. **hadolint** Dockerfile lint<br>4. Image build (BuildKit + GitHub cache) + smoke tests: CLI starts, runs as non-root, Chromium launches headless & headed, **no secrets/personal files in the image**<br>5. **Trivy** CVE scan, uploaded to GitHub Security. Fails on fixable CRITICAL vulnerabilities. |
 | **Release** (`.github/workflows/release.yml`) | Push to `main`, tags `v*.*.*`, manual | Runs CI as a gate, then builds and pushes to **GHCR** with tags (`latest`, `main`, `sha-xxxx`, semver), attaches **SBOM + SLSA provenance**, and **signs the image with cosign** (keyless, GitHub OIDC). |
 | **Dependabot** (`.github/dependabot.yml`) | Weekly | Grouped update PRs for pip, the Docker base image, Compose images and GitHub Actions |
 

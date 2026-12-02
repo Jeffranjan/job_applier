@@ -183,7 +183,7 @@ class NaukriConfig:
         print(f"  Target Max Exp   : <= {cls.MAX_TARGET_EXPERIENCE} years")
         print(f"  Browser Mode     : {'Headless' if cls.HEADLESS else 'Visible Chrome (safe from Akamai WAF)'}")
         print(f"  Auto Apply       : {'✅ Yes' if cls.AUTO_APPLY else '❌ No'}")
-        print(f"  AI Provider      : {BaseConfig.AI_PROVIDER} (fallback: {BaseConfig.AI_FALLBACK_PROVIDER})")
+        print(f"  AI chain         : {BaseConfig.ai_chain_label()}")
         print(f"  Candidate        : {c['name']} ({c['role']})")
         print(f"  Total Exp        : {c['exp']} (Relevant: {c['relevant_exp']})")
         print(f"  Current CTC      : {c['current_ctc'] or '⚠️ not set'}")

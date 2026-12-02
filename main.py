@@ -31,7 +31,27 @@ except ModuleNotFoundError:
 # ── Setup path ─────────────────────────────────────────────
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from config import Config
+
+def _apply_ai_flag(argv: list[str]) -> None:
+    """
+    --ai claude,openai  → AI_PROVIDERS for this run (exact ordered chain, applies to every platform).
+    Must run BEFORE `config` is imported: the config snapshots shell overrides at import time.
+    """
+    for i, arg in enumerate(argv):
+        value = arg.split("=", 1)[1] if arg.startswith("--ai=") else (argv[i + 1] if arg == "--ai" and i + 1 < len(argv) else None)
+        if value:
+            known = {"bedrock", "gemini", "claude", "openai", "grok", "ollama", "chatgpt", "gpt", "anthropic", "groq", "xai"}
+            unknown = [n.strip() for n in value.split(",") if n.strip() and n.strip().lower() not in known]
+            if unknown:
+                print(f"[AI] ⚠️  --ai: ignoring unknown provider(s) {', '.join(unknown)} "
+                      "(use: bedrock, gemini, claude, openai/chatgpt, grok, ollama)")
+            os.environ["AI_PROVIDERS"] = value
+            return
+
+
+_apply_ai_flag(sys.argv[1:])
+
+from config import Config  # noqa: E402
 from database.mongo_handler import MongoHandler
 from scraper.session_manager import get_authenticated_browser
 from scraper.linkedin_scraper import run_scraper
@@ -150,6 +170,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--all-companies", action="store_true", help="Company Intel: include YC companies not hiring")
     parser.add_argument("--refresh", action="store_true", help="Company Intel: re-research recently researched companies")
     parser.add_argument("--export-only", action="store_true", help="Company Intel: export all stored companies and exit")
+    parser.add_argument("--ai", type=str, default=None, metavar="PROVIDERS",
+                        help="AI providers for this run, in order, e.g. --ai claude,openai or --ai gemini,claude "
+                             "(bedrock, gemini, claude, openai/chatgpt, grok, ollama). Overrides ENABLE_* switches.")
     parser.add_argument("--no-ai", action="store_true", help="Company Intel: skip the AI company & product summary")
     parser.add_argument("--outreach", action="store_true",
                         help="Company Intel: AI-email founders/company inboxes of researched companies (one each, never repeated)")
@@ -239,11 +262,11 @@ def run_pipeline(scrape_only: bool = False):
 
     # ── Check AI Provider Status ───────────────────────────
     if not scrape_only:
-        print(f"\n[Init] Checking AI provider ({Config.AI_PROVIDER})...")
+        print(f"\n[Init] Checking AI providers: {Config.ai_chain_label()}")
         llm_status = check_llm_status()
         if llm_status["running"]:
             print(
-                f"[Init] ✅ {Config.AI_PROVIDER.upper()} ready | "
+                f"[Init] ✅ {str(llm_status.get('provider', Config.AI_PROVIDER)).upper()} ready | "
                 f"Model '{llm_status['configured_model']}' available: {llm_status['model_available']} "
                 f"({llm_status.get('note', '')})"
             )
@@ -444,24 +467,13 @@ def run_pipeline(scrape_only: bool = False):
     # ─────────────────────────────────────────────────────────
     # STEP 6: Generate AI Emails
     # ─────────────────────────────────────────────────────────
-    model_map = {
-        "bedrock": Config.BEDROCK_MODEL_ID,
-        "gemini": Config.GEMINI_MODEL,
-        "grok": Config.GROK_MODEL,
-        "ollama": Config.OLLAMA_MODEL,
-    }
-    active_model = model_map.get(Config.AI_PROVIDER, Config.BEDROCK_MODEL_ID)
-    fb_parts = []
-    if Config.AI_FALLBACK_PROVIDER not in ("", "none", Config.AI_PROVIDER):
-        fb_parts.append(Config.AI_FALLBACK_PROVIDER.upper())
-    if Config.GROK_API_KEY and "GROK" not in fb_parts and Config.AI_PROVIDER != "grok":
-        fb_parts.append("GROK")
-    fb_label = f" | FALLBACK: {' -> '.join(fb_parts)}" if fb_parts else ""
-    print_step(6, f"GENERATE EMAILS WITH {Config.AI_PROVIDER.upper()} ({active_model}){fb_label}")
+    chain = Config.ai_provider_chain()
+    first_ai = chain[0] if chain else "templates"
+    print_step(6, f"GENERATE EMAILS WITH {Config.ai_chain_label()}")
 
     email_queue = []
     for i, record in enumerate(verified_emails, 1):
-        print(f"\n[{Config.AI_PROVIDER.upper()}] [{i}/{len(verified_emails)}] Generating email for: {record['email']}")
+        print(f"\n[{first_ai.upper()}] [{i}/{len(verified_emails)}] Generating email for: {record['email']}")
 
         post_text = record.get("post_text", f"{Config.YOUR_ROLE} job opportunity")
         company = record.get("company", "")
@@ -477,7 +489,7 @@ def run_pipeline(scrape_only: bool = False):
         })
 
         # Local Ollama benefits from brief cooldown; Bedrock pacing is managed in llm_handler
-        if Config.AI_PROVIDER == "ollama" and i < len(verified_emails):
+        if first_ai == "ollama" and i < len(verified_emails):
             time.sleep(2.0)
 
     # ─────────────────────────────────────────────────────────
