@@ -94,7 +94,11 @@ def scrape_naukri_jobs(
             fresh_label = f"freshness: {freshness_days}d" if freshness_days > 0 else "all time"
             print(f"\n[Naukri Scraper] 🔍 Searching: '{kw}' in [{loc_label}] ({fresh_label}, exp <= {max_target_exp}y)")
 
+            kw_count = 0  # per keyword+location budget (max_per_keyword)
             for page_no in range(1, pages_per_search + 1):
+                if kw_count >= max_per_keyword:
+                    print(f"[Naukri Scraper]   Reached {max_per_keyword} jobs for '{kw}' — next keyword")
+                    break
                 url = _build_search_url(
                     keyword=kw,
                     location=loc,
@@ -199,8 +203,9 @@ def scrape_naukri_jobs(
                             seen_ids.add(job_id)
                             all_jobs.append(job_doc)
                             page_jobs_count += 1
+                            kw_count += 1
 
-                            if len(all_jobs) >= max_per_keyword * len(keywords):
+                            if kw_count >= max_per_keyword:
                                 break
                         except Exception:
                             continue
