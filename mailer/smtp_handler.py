@@ -9,6 +9,7 @@ import time
 import random
 import os
 import sys
+from contextlib import suppress
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from email.mime.application import MIMEApplication
@@ -248,13 +249,13 @@ class SMTPHandler:
             print(f"[Mailer] Daily limit of {Config.MAX_EMAILS_PER_DAY} reached. Stopping.")
             return result
 
+        server = None
         try:
             # Always attach static signature (strips AI-written one, adds real one)
             body_with_sig = attach_signature(body)
             msg    = self._build_message(to_email, subject, body_with_sig)
             server = self._connect()
             server.sendmail(self.email, [to_email], msg.as_bytes())
-            server.quit()
 
             self._sent_count += 1
             result["status"] = "sent"
@@ -287,16 +288,23 @@ class SMTPHandler:
         except Exception as e:
             result["error"] = str(e)
             print(f"[Mailer] Unexpected error: {e}")
+        finally:
+            if server is not None:
+                try:
+                    server.quit()
+                except (OSError, smtplib.SMTPException):
+                    with suppress(OSError):
+                        server.close()
 
         return result
 
     # ─────────────────────────────────────────────────────────
     # SEND BATCH
     # ─────────────────────────────────────────────────────────
-    def send_batch(self, email_list: list[dict], on_result=None) -> list[dict]:
+    def send_batch(self, email_list: list[dict], on_result=None, *, prepare=None) -> list[dict]:
         """
         Send a batch of emails with human-like random delays.
-        Input: list of {email, subject, body, post_url, company}
+        Input: list of {email, subject, body, post_url, company}, or raw records with prepare(record, index).
         Optional on_result(item, result) callback persists each send immediately.
         Returns: list of result dicts
         """
@@ -306,7 +314,8 @@ class SMTPHandler:
         print(f"\n[Mailer] Starting batch — {total} emails")
         print(f"[Mailer] Base delay: {Config.DELAY_BETWEEN_EMAILS}s | Limit: {Config.MAX_EMAILS_PER_DAY}/day")
 
-        for i, item in enumerate(email_list, 1):
+        for i, record in enumerate(email_list, 1):
+            item = prepare(record, i) if prepare is not None else record
             print(f"\n[Mailer] [{i}/{total}] → {item['email']}")
 
             result = self.send_email(

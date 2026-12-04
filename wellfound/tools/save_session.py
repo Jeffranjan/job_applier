@@ -13,15 +13,19 @@ Usage:
 """
 
 import json
-import time
+import os
+import sys
 import argparse
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 
-ROOT         = Path(__file__).resolve().parent.parent.parent
-SESSION_DIR  = Path(__file__).resolve().parent.parent / "session"
-LOGIN_URL    = "https://wellfound.com/login"
-JOBS_URL     = "https://wellfound.com/jobs"
+ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from wellfound.session.session_manager import (
+    JOBS_URL, LOGIN_URL, USER_AGENT, get_target_save_file, launch_browser, wait_for_jobs_tab,
+)
 
 
 def parse_args():
@@ -29,7 +33,7 @@ def parse_args():
     parser.add_argument(
         "--profile",
         type=str,
-        default="default",
+        default=os.environ.get("PROFILE", "default"),
         help="Profile name (e.g. devops, analyst) to save isolated cookies for",
     )
     return parser.parse_args()
@@ -38,7 +42,7 @@ def parse_args():
 def main():
     args = parse_args()
     prof = (args.profile or "default").strip().lower()
-    session_file = SESSION_DIR / (f"wf_cookies_{prof}.json" if prof not in ("default", "") else "wf_cookies.json")
+    session_file = get_target_save_file(prof)
 
     print("=" * 55)
     print(f"  Wellfound — One-Time Session Saver (Profile: {prof})")
@@ -54,7 +58,8 @@ def main():
     input("\n  Press ENTER to open the browser...")
 
     with sync_playwright() as p:
-        browser = p.chromium.launch(
+        browser = launch_browser(
+            p,
             headless=False,
             args=[
                 "--disable-blink-features=AutomationControlled",
@@ -63,11 +68,7 @@ def main():
             ]
         )
         context = browser.new_context(
-            user_agent=(
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                "AppleWebKit/537.36 (KHTML, like Gecko) "
-                "Chrome/124.0.0.0 Safari/537.36"
-            ),
+            user_agent=USER_AGENT,
             viewport={"width": 1366, "height": 768},
             locale="en-US",
             timezone_id="Asia/Kolkata",
@@ -85,15 +86,11 @@ def main():
         print("  After you see the jobs/feed page, press ENTER here.\n")
         input("  Press ENTER after you are logged in...")
 
-        # Verify logged in
-        current_url = page.url
-        print(f"\n  Current URL: {current_url}")
-
-        if "login" in current_url.lower():
-            print("\n  WARNING: Still on login page. Are you sure you're logged in?")
-            confirm = input("  Save anyway? (y/n): ").strip().lower()
-            if confirm != "y":
-                print("  Cancelled. Run again after logging in.")
+        if wait_for_jobs_tab(context) is None:
+            active_page = page if not page.is_closed() else context.new_page()
+            active_page.goto(JOBS_URL, wait_until="domcontentloaded", timeout=30000)
+            if wait_for_jobs_tab(context) is None:
+                print("  Session verification failed. Run again after signing in.")
                 browser.close()
                 return
 
@@ -103,18 +100,8 @@ def main():
         session_file.write_text(json.dumps(cookies, indent=2))
 
         print(f"\n  Saved {len(cookies)} cookies to: {session_file.name}")
-        print("\n  Test: Navigating to jobs page to verify session...")
-        time.sleep(1)
-        page.goto(JOBS_URL, wait_until="load", timeout=30000)
-        time.sleep(3)
-
-        final_url = page.url
-        if "login" not in final_url:
-            print("  Session verified! You are logged in.")
-            print("\n  DONE. You can now run the main pipeline:")
-            print("  python wellfound\\main.py")
-        else:
-            print("  Session verification failed — try again.")
+        print("  Session verified! You are logged in.")
+        print(f"  python wellfound/main.py --profile {prof}")
 
         browser.close()
 

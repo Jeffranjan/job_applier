@@ -152,6 +152,7 @@ cd job_applier
 
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1          # Windows (PowerShell)
+# source .venv/Scripts/activate       # Windows (Git Bash)
 # source .venv/bin/activate           # Linux / macOS
 
 pip install -r requirements.txt
@@ -245,6 +246,9 @@ AI_FALLBACK_PROVIDER=gemini
 # ── Gemini Configuration ──────────────────────────────────
 GEMINI_API_KEY=AIzaSy...
 GEMINI_MODEL=gemini-2.5-flash
+# Optional second Gemini model
+GEMINI_BACKUP_MODEL=
+GEMINI_DRAFT_MAX_OUTPUT_TOKENS=0     # 0 keeps the automatic email draft budget
 
 # ── Groq / xAI Grok Configuration ────────────────────────
 # Works with GroqCloud (gsk_...) or xAI (xai-...) keys automatically:
@@ -496,6 +500,8 @@ python wellfound/main.py --profile devops --apply-only --headed      # watch the
 ```powershell
 python wellfound/main.py --profile devops --apply-only --dry-run --limit 3
 ```
+
+Dry runs preview applications without submitting them or sending recruiter emails.
 
 #### Re-attempt Failed Applications
 Failed jobs and jobs without an apply button are skipped by default:

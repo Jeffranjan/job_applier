@@ -36,7 +36,7 @@ from naukri.config import NaukriConfig as Config
 from naukri.session.session_manager import get_authenticated_browser, session_file
 from naukri.database.mongo_handler import NaukriMongoHandler
 from ai.relevance_filter import K8S_ROLE_REGEX
-from mailer.email_verifier import verify_email
+from mailer.email_verifier import DNS_TEMPORARY_FAILURE, verify_email
 
 
 def print_banner():
@@ -362,7 +362,8 @@ def run_pipeline(args=None):
                 verified.append(item)
                 print(f"[Verifier] ✅ {em}")
             elif em:
-                db.mark_email_invalid(em, reason or "invalid_mx")
+                if reason != DNS_TEMPORARY_FAILURE:
+                    db.mark_email_invalid(em, reason or "invalid_mx")
                 print(f"[Verifier] ❌ {em} → {reason}")
         print(f"[Pipeline] 🎯 {len(verified)} verified emails ready")
 

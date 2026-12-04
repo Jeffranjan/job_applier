@@ -41,7 +41,7 @@ from ai.llm_handler import (
     generate_email_content,
 )
 from ai.relevance_filter import is_job_relevant
-from mailer.email_verifier import verify_email, is_personal_email
+from mailer.email_verifier import DNS_TEMPORARY_FAILURE, verify_email, is_personal_email
 from mailer.smtp_handler import SMTPHandler
 
 
@@ -257,9 +257,9 @@ def run_pipeline(scrape_only: bool = False):
                     f"Model '{fb_status['configured_model']}' available: {fb_status['model_available']}"
                 )
             else:
-                print(f"[Init] ⚠️  Fallback {fb_name} not ready ({fb_status.get('note', '')}) — DevOps templates will be used if primary fails.")
+                print(f"[Init] ⚠️  Fallback {fb_name} not ready ({fb_status.get('note', '')}). Profile templates are available.")
         elif not llm_status["running"]:
-            print("[Init] ℹ️  Will use DevOps fallback email templates.")
+            print("[Init] ℹ️  Profile templates are available if the providers fail.")
 
     # ── Connect to MongoDB ─────────────────────────────────
     print("\n[Init] Connecting to MongoDB...")
@@ -388,7 +388,7 @@ def run_pipeline(scrape_only: bool = False):
     if pending_emails:
         from mailer.sent_registry import SentRegistry
         registry = SentRegistry(Config.MONGO_URI, [Config.MONGO_DB])
-        repaired = registry.mark_extracted_as_sent()
+        repaired = 0 if Config.DRY_RUN else registry.mark_extracted_as_sent()
         pending_emails, dup_count = registry.filter_unsent(pending_emails)
         registry.close()
         if dup_count or repaired:
@@ -423,12 +423,13 @@ def run_pipeline(scrape_only: bool = False):
         is_valid, reason = verify_email(target_email)
         if is_valid:
             verified_emails.append(record)
-            print(f"[Verifier] ✅ {target_email} -> Active Mail Server confirmed")
+            print(f"[Verifier] ✅ {target_email} -> Mail domain verified")
             if len(verified_emails) >= remaining_quota:
                 break
         else:
             print(f"[Verifier] ⚠️  Skipping {target_email}: {reason}")
-            db.mark_email_invalid(target_email, reason)
+            if reason != DNS_TEMPORARY_FAILURE and not Config.DRY_RUN:
+                db.mark_email_invalid(target_email, reason)
 
     if not verified_emails:
         print("[Pipeline] ⚠️  No valid emails with active mail servers found. Stopping.")
@@ -455,8 +456,7 @@ def run_pipeline(scrape_only: bool = False):
     fb_label = f" | FALLBACK: {' -> '.join(fb_parts)}" if fb_parts else ""
     print_step(6, f"GENERATE EMAILS WITH {Config.AI_PROVIDER.upper()} ({active_model}){fb_label}")
 
-    email_queue = []
-    for i, record in enumerate(verified_emails, 1):
+    def _draft_email(record: dict, i: int) -> dict:
         print(f"\n[{Config.AI_PROVIDER.upper()}] [{i}/{len(verified_emails)}] Generating email for: {record['email']}")
 
         post_text = record.get("post_text", f"{Config.YOUR_ROLE} job opportunity")
@@ -464,28 +464,28 @@ def run_pipeline(scrape_only: bool = False):
 
         subject, body = generate_email_content(post_text, company)
 
-        email_queue.append({
+        return {
             "email": record["email"],
             "subject": subject,
             "body": body,
             "post_url": record.get("post_url", ""),
             "company": company,
-        })
-
-        # Local Ollama benefits from brief cooldown; Bedrock pacing is managed in llm_handler
-        if Config.AI_PROVIDER == "ollama" and i < len(verified_emails):
-            time.sleep(2.0)
+        }
 
     # ─────────────────────────────────────────────────────────
     # STEP 7: Send Emails via SMTP (or Preview in Dry Run)
     # ─────────────────────────────────────────────────────────
     if Config.DRY_RUN:
         print_step(7, "DRY RUN PREVIEW (SMTP SKIPPED)")
-        for i, item in enumerate(email_queue, 1):
-            print(f"\n[DryRun] [{i}/{len(email_queue)}] To: {item['email']}")
+        results = []
+        for i, record in enumerate(verified_emails, 1):
+            item = _draft_email(record, i)
+            print(f"\n[DryRun] [{i}/{len(verified_emails)}] To: {item['email']}")
             print(f"[DryRun] Subject: {item['subject']}")
             print(f"[DryRun] Body preview: {item['body'][:220].replace(chr(10), ' ')}...")
-        results = [{"email": item["email"], "status": "dry_run"} for item in email_queue]
+            results.append({"email": item["email"], "status": "dry_run"})
+            if Config.AI_PROVIDER == "ollama" and i < len(verified_emails):
+                time.sleep(2.0)
         print_step(8, "LOG RESULTS TO MONGODB (SKIPPED IN DRY RUN)")
     else:
         print_step(7, "SEND EMAILS VIA SMTP")
@@ -524,7 +524,7 @@ def run_pipeline(scrape_only: bool = False):
                     print(f"[Pipeline] ⚠️  Transient send failure for {result['email']} — keeping pending for retry")
 
         try:
-            mailer.send_batch(email_queue, on_result=_persist_result)
+            mailer.send_batch(verified_emails, on_result=_persist_result, prepare=_draft_email)
         except KeyboardInterrupt:
             print("\n[Pipeline] ⚠️  Batch interrupted — already-sent emails were saved to MongoDB.")
 

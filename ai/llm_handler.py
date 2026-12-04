@@ -32,6 +32,7 @@ SPAM_WORDS = [
 # ─────────────────────────────────────────────────────────────────────────────
 BODY_PROMPT = """You are {name}, a {role} with {experience} of experience.
 {education_line}{value_prop_line}{track_line}Your core skills and competencies: {skills}
+Target Company (if known): {company}
 
 A recruiter or hiring manager posted this opportunity on {source}:
 \"\"\"
@@ -46,11 +47,12 @@ Follow this structure:
    - Otherwise, "Hi there,"
 
 2. OPENING & HOOK:
-   - State clearly: "I came across your post regarding the [Specific Role Title / Opportunity] and would like to express my strong interest."
+   - Start with a concrete responsibility, product, or problem from the listing, or with a confirmed skill that relates directly to that work.
+   - Skip phrases such as "I am writing to apply," "I'd like to express my interest," and "I came across your post." If the listing is sparse, use the role title and the most relevant confirmed skill.
 
 3. VALUE PROPOSITION & RELEVANT FIT:
    - Write 1-2 short, impactful paragraphs connecting your {experience} of experience as a {role} directly to what the post asks for.
-   - Highlight ONLY the skills, metrics, tools, or domain accomplishments from your profile that genuinely align with the role in the post.
+   - Connect that detail to one or two relevant skills or accomplishments from your profile. A skill alone does not imply you have delivered a similar project.
 
 4. ALIGNMENT & CALL TO ACTION:
    - Express enthusiasm to contribute to their team's goals and mention that your updated resume is attached for their review.
@@ -106,13 +108,8 @@ Applicant Profile:
 - Target Company: {company}
 
 DESIGN INSTRUCTIONS:
-- Choose the best matching style below:
-  * Style 1: Application: [Role] — [Your Name] ([Strength1] & [Strength2])
-  * Style 2: [Role] Role at [Company] | [Your Name]
-  * Style 3: [Your Name] — [Role] ([Strength1], [Strength2] | [Experience])
-  * Style 4: Regarding the [Role] post — [Your Name]
-- Pick the 1-2 most relevant keywords/skills from the post and applicant profile.
-- If company name is not specifically known, use Style 1 or Style 3.
+- Make the role easy to recognize. Include one relevant skill, hiring priority, or company name when it adds useful context.
+- Write the subject for this specific listing. Omit company names and other details you cannot verify from the supplied information.
 - Length: 6 to 11 words. (Under 80 characters).
 - FORBIDDEN: NO spam buzzwords ("Urgent", "Excited", "Hire me", "Greetings"), NO exclamation marks, NO all-caps words except domain acronyms.
 - Output ONLY the final subject line text. NO quotation marks. NO explanation.
@@ -133,16 +130,12 @@ Write BOTH a polished subject line AND a concise, professional job application e
 
 SUBJECT RULES:
 - 6 to 11 words, under 80 characters, NO quotation marks, NO exclamation marks.
-- Pick 1-2 relevant skills or domain keywords from the post and your profile.
-- Use one of these formats:
-  * Application: [Role] — {name} ([Strength1] & [Strength2])
-  * [Role] Role at [Company] | {name}
-  * {name} — [Role] ([Strength1], [Strength2] | {experience})
+- Make the role easy to recognize. Include one relevant skill, hiring priority, or company name when it adds useful context.
 
 BODY RULES:
 1. GREETING: "Hi [Recruiter Name]," if stated in the post, otherwise "Hi there,"
-2. OPENING: "I came across your post regarding the [Specific Role Title / Opportunity] and would like to express my strong interest."
-3. VALUE PROPOSITION: 1-2 short paragraphs highlighting your {experience} as a {role} across ONLY the skills, metrics, and accomplishments in your profile that match the post. Do NOT invent tools or experience you do not have.
+2. OPENING: Start with a concrete responsibility, product, or problem from the listing, or with a confirmed skill that relates directly to that work. Skip phrases such as "I am writing to apply," "I'd like to express my interest," and "I came across your post." If the listing is sparse, use the role title and the most relevant confirmed skill.
+3. VALUE PROPOSITION: In 1-2 short paragraphs, explain how one or two skills or accomplishments from your profile relate to that detail. Reflect your {experience} accurately and use ONLY supplied facts. A skill alone does not imply you have delivered a similar project.
 4. ALIGNMENT & CTA: Close by expressing alignment and mentioning your updated resume is attached for review.
 5. FORBIDDEN: Do NOT include spam words ({spam_words}), URLs, exclamation marks, or a sign-off like "Best regards" (the system appends your signature automatically).
 
@@ -234,22 +227,25 @@ class _ProviderRateState:
         self.last_call_ts = 0.0
         self.consecutive_429 = 0
         self.circuit_open = False
+        self.auth_failed = False
 
     def reset(self):
         self.pacing_sec = self.default_pacing_sec
         self.last_call_ts = 0.0
         self.consecutive_429 = 0
         self.circuit_open = False
+        self.auth_failed = False
 
 
 _BEDROCK_STATE = _ProviderRateState("Bedrock", pacing_sec=2.5)
 _GEMINI_STATE = _ProviderRateState("Gemini", pacing_sec=4.2)
+_GEMINI_BACKUP_STATE = _ProviderRateState("Gemini", pacing_sec=4.2)
 _GROK_STATE = _ProviderRateState("Grok", pacing_sec=1.5)
 
 
 def _is_daily_quota_error(err_msg: str) -> bool:
     low = err_msg.lower()
-    return any(tok in low for tok in ("tokens per day", "requests per day", "perday", "daily"))
+    return any(tok in low for tok in ("tokens per day", "requests per day", "perday", "per_day", "per-day", "daily"))
 
 
 def _post_with_rate_limit(
@@ -261,6 +257,7 @@ def _post_with_rate_limit(
     extract_fn,
     retries: int = 4,
     timeout: int = 60,
+    quick_failover: bool = False,
 ) -> str | None:
     """Shared HTTP POST helper with RPM pacing, 429 backoff, and circuit-breaker handling."""
     if state.circuit_open:
@@ -269,7 +266,7 @@ def _post_with_rate_limit(
     saw_429 = False
     for attempt in range(1, retries + 1):
         elapsed = time.monotonic() - state.last_call_ts
-        if state.last_call_ts > 0 and elapsed < state.pacing_sec:
+        if (attempt == 1 or not quick_failover) and state.last_call_ts > 0 and elapsed < state.pacing_sec:
             time.sleep(state.pacing_sec - elapsed)
 
         try:
@@ -281,12 +278,15 @@ def _post_with_rate_limit(
                 print(f"[{state.name}] HTTP {response.status_code} ({model_label}): {err_msg}")
                 if response.status_code in (401, 403):
                     state.circuit_open = True
+                    state.auth_failed = True
                 return None
 
             if response.status_code == 429:
                 saw_429 = True
                 err_msg = response.text[:250].replace("\n", " ")
-                if _is_daily_quota_error(err_msg):
+                if _is_daily_quota_error(response.text) or (
+                    quick_failover and re.search(r'"quotaValue"\s*:\s*"?0"?\s*[,}]', response.text)
+                ):
                     state.circuit_open = True
                     print(
                         f"[{state.name}] ⚠️  Daily quota exhausted ({err_msg}) — "
@@ -296,13 +296,13 @@ def _post_with_rate_limit(
 
                 retry_after_raw = response.headers.get("Retry-After", "")
                 try:
-                    wait_s = max(3.0, float(retry_after_raw))
+                    wait_s = max(0.0 if quick_failover else 3.0, float(retry_after_raw))
                 except ValueError:
-                    wait_s = (2 ** attempt) * 2.5 + random.uniform(0.5, 2.0)
+                    wait_s = 2.0 if quick_failover else (2 ** attempt) * 2.5 + random.uniform(0.5, 2.0)
 
                 state.pacing_sec = min(10.0, state.pacing_sec + 1.5)
-                print(f"[{state.name}] HTTP 429 throttled on attempt {attempt}/{retries} ({err_msg}) — waiting {wait_s:.1f}s")
-                if attempt < retries:
+                print(f"[{state.name}] HTTP 429 throttled on attempt {attempt}/{retries} ({err_msg})")
+                if attempt < retries and (not quick_failover or wait_s <= 2):
                     time.sleep(wait_s)
                     continue
                 break
@@ -310,7 +310,7 @@ def _post_with_rate_limit(
             if response.status_code in (500, 502, 503, 504):
                 print(f"[{state.name}] Transient HTTP {response.status_code} on attempt {attempt}/{retries}")
                 if attempt < retries:
-                    time.sleep(attempt * 2.0)
+                    time.sleep(1.5 if quick_failover and response.status_code == 503 else attempt * 2.0)
                     continue
                 return None
 
@@ -330,11 +330,11 @@ def _post_with_rate_limit(
 
     if saw_429:
         state.consecutive_429 += 1
-        if state.consecutive_429 >= 3:
+        if state.consecutive_429 >= (2 if quick_failover else 3):
             state.circuit_open = True
             print(
-                f"[{state.name}] ⚠️  Repeated HTTP 429 throttling across 3 requests — "
-                f"switching away from {state.name} for this run."
+                f"[{state.name}] ⚠️  Repeated HTTP 429 throttling ({model_label}) — "
+                "skipping this model for the rest of the run."
             )
     return None
 
@@ -389,42 +389,51 @@ def _call_bedrock(prompt: str, max_tokens: int = 550, temperature: float = 0.7, 
     )
 
 
-def _call_gemini(prompt: str, max_tokens: int = 600, temperature: float = 0.7, retries: int = 4) -> str | None:
+def _call_gemini(
+    prompt: str, max_tokens: int = 600, temperature: float = 0.7, retries: int = 4, *, output_tokens: int = 0,
+) -> str | None:
     """Call Google Gemini API generateContent endpoint using x-goog-api-key header."""
     api_key = Config.GEMINI_API_KEY
     if not api_key:
-        if not _GEMINI_STATE.circuit_open:
-            print("[Gemini] GEMINI_API_KEY is not configured")
-            _GEMINI_STATE.circuit_open = True
         return None
 
-    encoded_model = urllib.parse.quote(Config.GEMINI_MODEL, safe="")
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{encoded_model}:generateContent"
     headers = {
         "x-goog-api-key": api_key,
         "Content-Type": "application/json",
     }
-    gen_config: dict = {
-        "temperature": temperature,
-        "maxOutputTokens": max(max_tokens, 2048 if "2.5-flash" in Config.GEMINI_MODEL.lower() else 4096),
-    }
-    if "2.5-flash" in Config.GEMINI_MODEL.lower():
-        # Prevent hidden thinking tokens from exhausting maxOutputTokens on email drafts
-        gen_config["thinkingConfig"] = {"thinkingBudget": 0}
+    models = [(Config.GEMINI_MODEL, _GEMINI_STATE)]
+    backup = Config.GEMINI_BACKUP_MODEL
+    if backup and backup.casefold() != Config.GEMINI_MODEL.casefold():
+        models.append((backup, _GEMINI_BACKUP_STATE))
+    quick_failover = len(models) > 1
 
-    payload = {
-        "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": gen_config,
-    }
-    return _post_with_rate_limit(
-        _GEMINI_STATE,
-        url=url,
-        headers=headers,
-        payload=payload,
-        model_label=Config.GEMINI_MODEL,
-        extract_fn=_extract_gemini_text,
-        retries=retries,
-    )
+    for model, state in models:
+        if state.auth_failed:
+            break
+        model_lower = model.lower()
+        flash_25 = "2.5-flash" in model_lower
+        gen_config: dict = {
+            "temperature": temperature,
+            "maxOutputTokens": output_tokens or max(max_tokens, 2048 if flash_25 else 4096),
+        }
+        if flash_25:
+            gen_config["thinkingConfig"] = {"thinkingBudget": 0}
+        elif "flash-lite" in model_lower and ("gemini-3" in model_lower or model_lower.endswith("-latest")):
+            gen_config["thinkingConfig"] = {"thinkingLevel": "minimal"}
+        encoded_model = urllib.parse.quote(model, safe="")
+        result = _post_with_rate_limit(
+            state,
+            url=f"https://generativelanguage.googleapis.com/v1beta/models/{encoded_model}:generateContent",
+            headers=headers,
+            payload={"contents": [{"parts": [{"text": prompt}]}], "generationConfig": gen_config},
+            model_label=model,
+            extract_fn=_extract_gemini_text,
+            retries=min(retries, 2) if quick_failover else retries,
+            quick_failover=quick_failover,
+        )
+        if result or state.auth_failed:
+            return result
+    return None
 
 
 def _extract_grok_text(data: dict) -> str:
@@ -511,11 +520,14 @@ def _provider_model_name(provider: str) -> str:
     return Config.OLLAMA_MODEL
 
 
-def _call_provider(provider: str, prompt: str, max_tokens: int, temperature: float) -> str | None:
+def _call_provider(provider: str, prompt: str, max_tokens: int, temperature: float, *, outreach: bool = False) -> str | None:
     if provider == "bedrock":
         return _call_bedrock(prompt, max_tokens=max_tokens, temperature=temperature)
     if provider == "gemini":
-        return _call_gemini(prompt, max_tokens=max_tokens, temperature=temperature)
+        return _call_gemini(
+            prompt, max_tokens=max_tokens, temperature=temperature,
+            output_tokens=Config.GEMINI_DRAFT_MAX_OUTPUT_TOKENS if outreach else 0,
+        )
     if provider == "grok":
         return _call_grok(prompt, max_tokens=max_tokens, temperature=temperature)
     if provider == "ollama":
@@ -523,7 +535,7 @@ def _call_provider(provider: str, prompt: str, max_tokens: int, temperature: flo
     return None
 
 
-def _generate_text(prompt: str, max_tokens: int, temperature: float) -> tuple[str | None, str]:
+def _generate_text(prompt: str, max_tokens: int, temperature: float, *, outreach: bool = False) -> tuple[str | None, str]:
     """
     Dispatch text generation with automatic multi-tier fallback:
     Primary -> Primary Fallback (e.g. Gemini) -> Grok (if configured) -> Ollama -> Templates
@@ -548,7 +560,7 @@ def _generate_text(prompt: str, max_tokens: int, temperature: float) -> tuple[st
     for idx, provider in enumerate(providers):
         if idx > 0:
             print(f"[AI] ↪ Trying fallback provider ({provider.upper()}: {_provider_model_name(provider)})")
-        result = _call_provider(provider, prompt, max_tokens, temperature)
+        result = _call_provider(provider, prompt, max_tokens, temperature, outreach=outreach)
         if result:
             return result, provider
 
@@ -644,13 +656,14 @@ def generate_email_body(post_text: str, company: str = "", source: str = "Linked
         role=Config.YOUR_ROLE,
         experience=Config.YOUR_EXPERIENCE,
         skills=Config.YOUR_SKILLS or Config.YOUR_ROLE,
+        company=company or "unknown",
         post_text=post_text[:1200],
         source=source or "a job board",
         spam_words=", ".join(SPAM_WORDS[:12]),
         **ctx,
     )
 
-    body, used_provider = _generate_text(prompt, max_tokens=500, temperature=0.75)
+    body, used_provider = _generate_text(prompt, max_tokens=500, temperature=0.75, outreach=True)
     provider_label = _provider_model_name(used_provider)
 
     if not body:
@@ -686,7 +699,7 @@ def generate_subject_line(post_text: str, company: str = "") -> str:
         company=company or "your team",
     )
 
-    subject, used_provider = _generate_text(prompt, max_tokens=60, temperature=0.6)
+    subject, used_provider = _generate_text(prompt, max_tokens=60, temperature=0.6, outreach=True)
 
     if not subject:
         return _fallback_subject(company, post_text)
@@ -709,7 +722,7 @@ def generate_subject_line(post_text: str, company: str = "") -> str:
 def generate_email_content(post_text: str, company: str = "", source: str = "LinkedIn") -> tuple[str, str]:
     """
     Generate BOTH subject line and email body in a single LLM request.
-    Tries primary provider first, then AI_FALLBACK_PROVIDER (e.g. Gemini), then DevOps templates.
+    Tries the configured provider chain, then uses templates for the active profile.
     Returns: (subject, body)
     """
     ctx = _profile_prompt_context(post_text)
@@ -725,7 +738,7 @@ def generate_email_content(post_text: str, company: str = "", source: str = "Lin
         **ctx,
     )
 
-    raw, used_provider = _generate_text(prompt, max_tokens=600, temperature=0.7)
+    raw, used_provider = _generate_text(prompt, max_tokens=600, temperature=0.7, outreach=True)
     provider_label = _provider_model_name(used_provider)
 
     if not raw:
@@ -764,7 +777,7 @@ def generate_email_content(post_text: str, company: str = "", source: str = "Lin
     else:
         spam = check_spam_score(body)
         if spam["triggered_spam_words"] or spam["score"] >= 4:
-            print(f"[{used_provider.upper()}] ⚠️  Generated body flagged spam check — using DevOps fallback template")
+            print(f"[{used_provider.upper()}] ⚠️  Generated body flagged spam check — using profile fallback template")
             body = _fallback_email_body(post_text)
 
     print(f"[{used_provider.upper()}] Drafted ({len(body.split())} words) via {provider_label} | Subject: '{subject}'")
@@ -881,6 +894,16 @@ def _clean_company_for_subject(company: str) -> str:
     return c
 
 
+_FULL_STACK_FALLBACK_BODIES = (
+    "Hi there,\n\nI saw your hiring post and would like to apply. I'm a {role} with {experience} of experience "
+    "building full-stack applications with {top_skills}.\n\n"
+    "{value_line}I've attached my resume and would welcome a brief conversation.",
+    "Hello,\n\nYour post caught my attention. I have {experience} of experience as a {role}, "
+    "working across the front end and back end with {top_skills}.\n\n"
+    "{value_line}My resume is attached for your review.",
+)
+
+
 def _fallback_email_body(post_text: str = "") -> str:
     """Pick a random spam-clean fallback template tailored to the active profile & post."""
     if Config.PROFILE_NAME in ("sakshi", "analyst", "business_analyst"):
@@ -889,7 +912,8 @@ def _fallback_email_body(post_text: str = "") -> str:
             return random.choice(_ANALYST_KAM_BODIES)
         return random.choice(_ANALYST_DA_BODIES)
 
-    template = random.choice(_FALLBACK_BODIES)
+    templates = _FULL_STACK_FALLBACK_BODIES if re.search(r"\bfull[\s-]*stack\b", Config.YOUR_ROLE, re.I) else _FALLBACK_BODIES
+    template = random.choice(templates)
     value_line = f"{Config.YOUR_VALUE_PROPOSITION.strip()} " if Config.YOUR_VALUE_PROPOSITION.strip() else ""
     body = template.format(
         role=Config.YOUR_ROLE,

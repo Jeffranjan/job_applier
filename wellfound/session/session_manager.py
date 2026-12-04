@@ -6,9 +6,10 @@ Handles cookie saving/loading and authentication.
 
 import json
 import os
-import time
 from pathlib import Path
-from playwright.sync_api import sync_playwright
+from urllib.parse import urlsplit
+
+from playwright.sync_api import Error as PlaywrightError, sync_playwright
 
 # WELLFOUND_SESSION_DIR lets Docker keep cookies on a mounted volume (default: this folder)
 SESSION_DIR = Path(os.environ.get("WELLFOUND_SESSION_DIR") or Path(__file__).resolve().parent)
@@ -35,7 +36,7 @@ def get_session_file(profile: str = "default") -> Path:
         root_prof_file = SESSION_DIR.parent.parent / "session" / prof / "wf_cookies.json"
         if root_prof_file.exists():
             return root_prof_file
-    # Fallback to default wf_cookies.json
+        return p_file
     return SESSION_FILE
 
 
@@ -45,6 +46,56 @@ def get_target_save_file(profile: str = "default") -> Path:
     if prof not in ("default", ""):
         return SESSION_DIR / f"wf_cookies_{prof}.json"
     return SESSION_FILE
+
+
+def launch_browser(playwright, *, headless: bool, args: list[str]):
+    """Use installed Chrome for visible host sessions when available."""
+    non_interactive = os.environ.get("NON_INTERACTIVE", "").strip().lower() in ("1", "true", "yes")
+    if not headless and not non_interactive:
+        try:
+            return playwright.chromium.launch(channel="chrome", headless=False, args=args)
+        except PlaywrightError:
+            pass
+    return playwright.chromium.launch(headless=headless, args=args)
+
+
+def _is_jobs_url(url: str) -> bool:
+    parsed = urlsplit(url)
+    return (
+        parsed.scheme == "https"
+        and parsed.hostname in ("wellfound.com", "www.wellfound.com")
+        and parsed.path.lstrip("/").split("/", 1)[0] == "jobs"
+    )
+
+
+def wait_for_jobs_tab(context, *, timeout_ms: int = 5_000):
+    """Wait for any live tab to reach jobs, including SPA navigation after sign-in."""
+    stable_page = None
+    stable_polls = 0
+    for _ in range(max(1, (timeout_ms + 249) // 250)):
+        pages = [page for page in context.pages if not page.is_closed()]
+        if not pages:
+            return None
+        jobs_page = None
+        for page in pages:
+            try:
+                if _is_jobs_url(page.evaluate("window.location.href") or page.url):
+                    jobs_page = page
+                    break
+            except PlaywrightError:
+                continue
+        if jobs_page is not None and jobs_page is stable_page:
+            stable_polls += 1
+            if stable_polls == 3:
+                return jobs_page
+        else:
+            stable_page = jobs_page
+            stable_polls = 0
+        try:
+            pages[0].wait_for_timeout(250)
+        except PlaywrightError:
+            continue
+    return None
 
 
 def get_authenticated_browser(email: str = "", password: str = "", headless: bool = True, profile: str = "default"):
@@ -58,7 +109,8 @@ def get_authenticated_browser(email: str = "", password: str = "", headless: boo
 
     playwright = sync_playwright().start()
 
-    browser = playwright.chromium.launch(
+    browser = launch_browser(
+        playwright,
         headless=headless,
         args=[
             "--disable-blink-features=AutomationControlled",
@@ -92,10 +144,10 @@ def get_authenticated_browser(email: str = "", password: str = "", headless: boo
     # 2. Verify login by navigating to jobs page
     try:
         page.goto(JOBS_URL, wait_until="domcontentloaded", timeout=30000)
-        time.sleep(2)
-        if "login" not in page.url.lower():
+        authenticated_page = wait_for_jobs_tab(context)
+        if authenticated_page is not None:
             print(f"[Wellfound Session] ✅ Authenticated via existing session ({session_file.name})!")
-            return playwright, browser, context, page
+            return playwright, browser, context, authenticated_page
     except Exception as e:
         print(f"[Wellfound Session] ⚠️ Session check error: {e}")
 
@@ -105,19 +157,16 @@ def get_authenticated_browser(email: str = "", password: str = "", headless: boo
         print(f"[Wellfound Session] Attempting login with {email}...")
         try:
             page.goto(LOGIN_URL, wait_until="domcontentloaded", timeout=30000)
-            time.sleep(2)
             page.fill('input[type="email"], input[name="user[email]"], #user_email', email)
             page.fill('input[type="password"], input[name="user[password]"], #user_password', password)
             page.click('button[type="submit"], input[type="submit"]')
-            page.wait_for_load_state("domcontentloaded", timeout=30000)
-            time.sleep(3)
-
-            if "login" not in page.url.lower():
+            authenticated_page = wait_for_jobs_tab(context, timeout_ms=10_000)
+            if authenticated_page is not None:
                 cookies = context.cookies()
                 save_file.parent.mkdir(parents=True, exist_ok=True)
                 save_file.write_text(json.dumps(cookies, indent=2))
                 print(f"[Wellfound Session] ✅ Logged in and saved {len(cookies)} cookies to {save_file.name}")
-                return playwright, browser, context, page
+                return playwright, browser, context, authenticated_page
         except Exception as err:
             print(f"[Wellfound Session] Automated login attempt error: {err}")
 

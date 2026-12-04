@@ -116,3 +116,31 @@ def test_smtp_handler_refuses_duplicates_without_connecting(test_db, monkeypatch
     monkeypatch.setattr(handler, "_connect", no_network)
     result = handler.send_email("DONE@corp.com", "subject", "body")
     assert result["status"] == "skipped_duplicate"
+
+
+def test_legacy_sparse_index_upgrade_preserves_history_and_url_dedupe(test_db, monkeypatch):
+    db, name = test_db
+    from config import Config
+    from database.mongo_handler import MongoHandler
+
+    monkeypatch.setattr(Config, "MONGO_URI", MONGO_TEST_URI)
+    monkeypatch.setattr(Config, "MONGO_DB", name)
+    monkeypatch.setattr(Config, "MONGO_POSTS_COLLECTION", "scraped_posts")
+    monkeypatch.setattr(Config, "MONGO_SENT_COLLECTION", "sent_emails")
+    db.scraped_posts.create_index("post_url", unique=True, sparse=True)
+    db.scraped_posts.insert_one({"post_url": "", "post_text": "legacy blank URL"})
+    db.sent_emails.insert_one({"email": "done@corp.com"})
+
+    handler = MongoHandler()
+    try:
+        assert handler.save_post({"post_url": "", "post_text": "new blank URL"})
+        assert handler.save_post({"post_text": "missing URL"})
+        assert handler.save_post({"post_url": "https://example.org/post/1", "post_text": "first"})
+        assert not handler.save_post({"post_url": "https://example.org/post/1", "post_text": "duplicate URL"})
+        assert not handler.save_post({"post_text": "missing URL"})
+        assert handler.sent.count_documents({"email": "done@corp.com"}) == 1
+    finally:
+        handler.close()
+
+    reopened = MongoHandler()
+    reopened.close()

@@ -102,7 +102,10 @@ class RemoteRadarConfig:
             cls.TARGET_ROLE_KEYWORDS = list(BaseConfig.TARGET_ROLE_KEYWORDS)  # K8s keywords
         else:
             cls.TARGET_ROLE_KEYWORDS = [k.lower() for k in _list(s("RR_TARGET_ROLE_KEYWORDS", DEFAULT_RR_KEYWORDS))]
-        cls.TITLE_KEYWORDS = [k.lower() for k in _list(s("RR_TITLE_KEYWORDS", DEFAULT_RR_TITLE_KEYWORDS))]
+        title_keywords = s("RR_TITLE_KEYWORDS", DEFAULT_RR_TITLE_KEYWORDS)
+        if kubernetes:
+            title_keywords = s("RR_KUBERNETES_TITLE_KEYWORDS", title_keywords)
+        cls.TITLE_KEYWORDS = [k.lower() for k in _list(title_keywords)]
         cls.EXCLUDE_TITLE_KEYWORDS = [k.lower() for k in _list(s("RR_EXCLUDE_TITLE_KEYWORDS", DEFAULT_RR_EXCLUDE_TITLE))]
 
         default_search = (

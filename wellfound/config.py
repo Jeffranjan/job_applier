@@ -264,11 +264,14 @@ class WellfoundConfig:
     @classmethod
     def validate(cls, scrape_mode: bool | None = None, check_smtp: bool = True, check_auth: bool = True) -> bool:
         errors = []
-        if check_auth:
-            if not cls.EMAIL:
-                errors.append("WELLFOUND_EMAIL is required in .env")
-            if not cls.PASSWORD:
-                errors.append("WELLFOUND_PASSWORD is required in .env")
+        if check_auth and not (cls.EMAIL and cls.PASSWORD):
+            from wellfound.session.session_manager import get_session_file
+
+            if not get_session_file(cls.PROFILE_NAME).is_file():
+                errors.append(
+                    "Run python wellfound/tools/save_session.py "
+                    f"--profile {cls.PROFILE_NAME}, or configure WELLFOUND_EMAIL and WELLFOUND_PASSWORD"
+                )
         if check_smtp:
             if not cls.SMTP_EMAIL:
                 errors.append("SMTP_EMAIL is required (or pass --no-email)")

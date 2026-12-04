@@ -163,3 +163,21 @@ def test_region_locked_board_jobs_are_ignored(monkeypatch):
         {"company": "Open Co", "title": "DevOps Engineer", "apply_url": "u2", "source": "Remotive", "eligible": True},
     ])
     assert [c["name"] for c in board_companies(["remotive"])] == ["Open Co"]
+
+
+def test_company_intel_standalone_help_does_not_shadow_stdlib_http():
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    result = subprocess.run(
+        [sys.executable, "-B", "company_intel/main.py", "--help"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=15,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "--profile" in result.stdout

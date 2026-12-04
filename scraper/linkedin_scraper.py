@@ -88,38 +88,6 @@ def human_mouse_move(page: Page):
         time.sleep(random.uniform(0.01, 0.04))
 
 
-def human_hover_post(page: Page, element):
-    """Hover over a post element briefly — like a human reading it"""
-    try:
-        box = element.bounding_box()
-        if box:
-            x = box["x"] + random.randint(10, int(box["width"]) - 10)
-            y = box["y"] + random.randint(5, min(50, int(box["height"]) - 5))
-            page.mouse.move(x, y)
-            human_pause(0.3, 1.2)   # read time simulation
-    except Exception:
-        pass
-
-
-def human_click(page: Page, element):
-    """
-    Click an element like a human — hover first, slight delay, then click.
-    Avoids robotic instant-click detection.
-    """
-    try:
-        box = element.bounding_box()
-        if box:
-            # Move to element with slight offset from center
-            x = box["x"] + box["width"]  / 2 + random.uniform(-5, 5)
-            y = box["y"] + box["height"] / 2 + random.uniform(-3, 3)
-            page.mouse.move(x, y)
-            human_pause(0.2, 0.6)   # hover before clicking
-            page.mouse.click(x, y)
-            human_pause(0.3, 0.8)   # pause after click
-    except Exception:
-        element.click()
-
-
 def random_idle_behaviour(page: Page):
     """
     Occasionally simulate idle human behaviour:

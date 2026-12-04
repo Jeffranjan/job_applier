@@ -4,10 +4,13 @@ Pre-send email validation and verification:
 1. Syntax validation (RFC 5322)
 2. Disposable / temporary email filter
 3. Spam-trap / system email filter
-4. Live DNS MX Record check (verifies domain can receive emails)
+4. Known mail providers and layered DNS checks
 """
 
 import re
+import socket
+
+import dns.exception
 import dns.resolver
 
 # Standard strict email regex — local part starts & ends with letter/digit (1+ chars)
@@ -31,6 +34,18 @@ PERSONAL_DOMAINS = {
     "gmx.com", "yandex.com", "zohomail.in",
 }
 
+MAJOR_TRUSTED_DOMAINS = {
+    "gmail.com", "googlemail.com", "yahoo.com", "yahoo.co.in", "yahoo.co.uk",
+    "hotmail.com", "outlook.com", "live.com", "msn.com", "icloud.com",
+    "me.com", "mac.com", "proton.me", "protonmail.com", "zoho.com", "zoho.in",
+    "aol.com", "yandex.com", "mail.com", "gmx.com",
+}
+DNS_TEMPORARY_FAILURE = "DNS verification temporarily unavailable"
+
+_PUBLIC_RESOLVER = dns.resolver.Resolver(configure=False)
+_PUBLIC_RESOLVER.nameservers = ["8.8.8.8", "1.1.1.1", "8.8.4.4", "1.0.0.1"]
+_PUBLIC_RESOLVER.timeout = 2.5
+
 # Spam trap / system accounts to avoid
 SYSTEM_USERNAMES = {
     "abuse", "postmaster", "spam", "webmaster", "security",
@@ -38,7 +53,7 @@ SYSTEM_USERNAMES = {
 }
 
 # In-memory cache for verified domains so we don't query DNS repeatedly
-_DOMAIN_MX_CACHE = {}
+_DOMAIN_MX_CACHE: dict[str, bool] = {}
 
 
 def is_personal_email(email: str) -> bool:
@@ -62,36 +77,58 @@ def check_syntax(email: str) -> bool:
     return True
 
 
-def check_domain_mx(domain: str) -> bool:
-    """
-    Query DNS for active MX (Mail Exchange) records.
-    Returns True if domain has mail servers configured.
-    """
-    domain = domain.lower().strip()
+def _resolve(domain: str, record_type: str):
+    """Try system DNS, then public DNS when the first resolver is unavailable."""
+    for resolve, lifetime in ((dns.resolver.resolve, 4.0), (_PUBLIC_RESOLVER.resolve, 5.0)):
+        try:
+            return resolve(domain, record_type, lifetime=lifetime)
+        except dns.resolver.NoAnswer:
+            return ()
+        except dns.resolver.NXDOMAIN:
+            raise
+        except (dns.exception.DNSException, OSError):
+            continue
+    return None
+
+
+def _implicit_mx(domain: str) -> bool | None:
+    """Check for an address record after DNS confirms there is no MX record."""
+    ipv4 = _resolve(domain, "A")
+    if ipv4:
+        return True
+    ipv6 = _resolve(domain, "AAAA")
+    if ipv6:
+        return True
+    if ipv4 is not None and ipv6 is not None:
+        return False
+    try:
+        if socket.getaddrinfo(domain, None, type=socket.SOCK_STREAM):
+            return True
+    except OSError:
+        pass
+    return None
+
+
+def _domain_mail_status(domain: str) -> bool | None:
+    if domain in MAJOR_TRUSTED_DOMAINS:
+        return True
     if domain in _DOMAIN_MX_CACHE:
         return _DOMAIN_MX_CACHE[domain]
-
     try:
-        # Check MX records
-        answers = dns.resolver.resolve(domain, 'MX', lifetime=4.0)
-        if answers and len(answers) > 0:
-            _DOMAIN_MX_CACHE[domain] = True
-            return True
-    except (dns.resolver.NoAnswer, dns.resolver.NXDOMAIN, dns.resolver.NoNameservers):
-        # Fallback: check if domain has an A record (can accept mail in older RFCs)
-        try:
-            a_record = dns.resolver.resolve(domain, 'A', lifetime=3.0)
-            if a_record and len(a_record) > 0:
-                _DOMAIN_MX_CACHE[domain] = True
-                return True
-        except Exception:
-            pass
-    except Exception:
-        # DNS timeout or connection error
-        pass
+        mx = _resolve(domain, "MX")
+        if mx is None:
+            return None
+        status = any(str(record.exchange) != "." for record in mx) if mx else _implicit_mx(domain)
+    except dns.resolver.NXDOMAIN:
+        status = False
+    if status is not None:
+        _DOMAIN_MX_CACHE[domain] = status
+    return status
 
-    _DOMAIN_MX_CACHE[domain] = False
-    return False
+
+def check_domain_mx(domain: str) -> bool:
+    """Return whether the domain has a usable explicit or implicit MX."""
+    return _domain_mail_status(domain.lower().strip()) is True
 
 
 def verify_email(email: str) -> tuple[bool, str]:
@@ -124,8 +161,10 @@ def verify_email(email: str) -> tuple[bool, str]:
         return False, f"Invalid TLD: .{tld}"
 
     # 5. Live DNS MX Record check
-    has_mx = check_domain_mx(domain_part)
+    has_mx = _domain_mail_status(domain_part)
+    if has_mx is None:
+        return False, DNS_TEMPORARY_FAILURE
     if not has_mx:
-        return False, f"Domain '{domain_part}' has no active Mail (MX) server (will bounce)"
+        return False, f"Domain '{domain_part}' has no mail exchanger"
 
-    return True, "Email syntax & DNS MX records verified"
+    return True, "Email syntax and mail domain verified"

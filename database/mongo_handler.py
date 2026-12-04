@@ -16,8 +16,12 @@ from config import Config
 
 class MongoHandler:
     def __init__(self):
-        self.client = MongoClient(Config.MONGO_URI, serverSelectionTimeoutMS=5000)
-        self.client.admin.command("ping")
+        self.client = MongoClient(Config.MONGO_URI, serverSelectionTimeoutMS=3000)
+        try:
+            self.client.admin.command("ping")
+        except Exception:
+            self.client.close()
+            raise
         self.db = self.client[Config.MONGO_DB]
 
         # Collections
@@ -26,7 +30,11 @@ class MongoHandler:
         self.sent = self.db[Config.MONGO_SENT_COLLECTION]
         self.responses = self.db[Config.MONGO_RESPONSES_COLLECTION]
 
-        self._create_indexes()
+        try:
+            self._create_indexes()
+        except Exception:
+            self.client.close()
+            raise
         print(f"[MongoDB] ✅ Connected to '{Config.MONGO_DB}'")
 
     def _create_indexes(self):
@@ -40,17 +48,22 @@ class MongoHandler:
         self.responses.create_index([("email", ASCENDING), ("received_at", DESCENDING)])
 
         # Partial unique index on non-empty post_url so posts lacking URLs don't collide on ""
-        try:
-            existing = self.posts.index_information()
-            if "post_url_1" in existing and "partialFilterExpression" not in existing["post_url_1"]:
-                self.posts.drop_index("post_url_1")
+        post_url_filter = {"post_url": {"$type": "string", "$gt": ""}}
+        legacy = self.posts.index_information().get("post_url_1")
+        if not legacy or legacy.get("partialFilterExpression") != post_url_filter or not legacy.get("unique"):
             self.posts.create_index(
                 [("post_url", ASCENDING)],
+                name="post_url_nonempty",
                 unique=True,
-                partialFilterExpression={"post_url": {"$type": "string", "$gt": ""}},
+                partialFilterExpression=post_url_filter,
             )
-        except OperationFailure:
-            self.posts.create_index([("post_url", ASCENDING)])
+            if legacy:
+                # Build the replacement first so a failed build leaves the old index usable.
+                try:
+                    self.posts.drop_index("post_url_1")
+                except OperationFailure as exc:
+                    if exc.code != 27:  # Another process may have already removed it.
+                        raise
 
         self.posts.create_index(
             [("content_hash", ASCENDING)],

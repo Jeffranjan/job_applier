@@ -9,14 +9,12 @@ import os
 import time
 import random
 import sys
+from urllib.parse import urlsplit
+from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import sync_playwright, BrowserContext, Page, TimeoutError as PlaywrightTimeoutError
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from config import Config  # Used for HEADLESS setting
-
-COOKIE_FILE = os.path.join(os.path.dirname(__file__), "..", "session", "cookies.json")
-SESSION_DIR  = os.path.join(os.path.dirname(__file__), "..", "session")
-PROFILE_DIR  = os.path.join(SESSION_DIR, "chrome_profile")
 
 # ── Realistic Chrome versions to rotate (only used as fallback UA) ──────────
 CHROME_VERSIONS = [
@@ -68,7 +66,10 @@ def save_cookies(context: BrowserContext):
     """Save browser cookies to profile-scoped cookie file"""
     ensure_session_dir()
     cookie_file = Config.get_cookie_file()
-    cookies = context.cookies()
+    cookies = [
+        cookie for cookie in context.cookies()
+        if _is_linkedin_host(cookie.get("domain", "").lstrip(".").lower())
+    ]
     with open(cookie_file, "w", encoding="utf-8") as f:
         json.dump(cookies, f, indent=2)
     print(f"[Session] ✅ Cookies saved → {cookie_file}")
@@ -187,12 +188,39 @@ def _build_scrape_context(playwright, headless: bool | None = None):
     return context, context
 
 
-def manual_login(page: Page, context: BrowserContext):
-    """
-    Opens LinkedIn login in Playwright browser.
-    Simple polling loop — checks URL every 2 seconds.
-    No threading (Playwright sync API is not thread-safe).
-    """
+def _enter_pressed() -> bool:
+    """Poll the interactive console without blocking Playwright."""
+    if not sys.stdin.isatty():
+        return False
+    if os.name == "nt":
+        import msvcrt
+
+        return msvcrt.kbhit() and msvcrt.getwch() in ("\r", "\n")
+    import select
+
+    return bool(select.select([sys.stdin], [], [], 0)[0]) and not sys.stdin.readline().strip()
+
+
+def _live_url(page: Page) -> str:
+    try:
+        return page.evaluate("window.location.href") or page.url
+    except PlaywrightError:
+        return page.url
+
+
+def _is_linkedin_host(hostname: str) -> bool:
+    return hostname == "linkedin.com" or hostname.endswith(".linkedin.com")
+
+
+def _linkedin_path(url: str) -> str:
+    parsed = urlsplit(url)
+    if parsed.scheme == "https" and _is_linkedin_host(parsed.hostname or ""):
+        return parsed.path
+    return ""
+
+
+def manual_login(page: Page, context: BrowserContext) -> Page:
+    """Open LinkedIn login and return the tab where authentication is confirmed."""
     print("\n" + "=" * 60)
     print("🔐  FIRST TIME SETUP — MANUAL LOGIN REQUIRED")
     print("=" * 60)
@@ -243,108 +271,50 @@ def manual_login(page: Page, context: BrowserContext):
     except Exception:
         pass
 
-    print("[Session] Checking every 2 seconds for login...")
-    print("[Session] (Waiting — do NOT press anything here yet)\n")
+    print("[Session] Checking every 2 seconds. Press Enter for a recheck after you reach the feed.")
 
-    # ── Simple polling loop — no threading ────────────────────
-    # Track initial li_at cookie value so we only trigger on a NEW login/signup cookie
-    initial_li_at = {
-        c.get("value")
-        for c in context.cookies("https://www.linkedin.com")
-        if c.get("name") == "li_at" and c.get("value")
+    observed_li_at = {
+        cookie["value"] for cookie in context.cookies("https://www.linkedin.com")
+        if cookie.get("name") == "li_at" and cookie.get("value")
     }
-    max_wait = 300    # 5 minutes
-    interval = 2
-    elapsed  = 0
-    last_url = ""
-    active_page = page
-
-    while elapsed < max_wait:
-        time.sleep(interval)
-        elapsed += interval
-
-        try:
-            pages = [p for p in context.pages if not p.is_closed()]
-            if not pages:
-                break
-            # Prefer a tab that has navigated away from /login
-            active_page = next(
-                (p for p in pages if "/login" not in (p.url or "")),
-                pages[0],
-            )
-            urls = [p.url or "" for p in pages]
-            current_url = active_page.url or ""
-        except Exception:
-            # Page closed or crashed
+    deadline = time.monotonic() + 300
+    verification_notice = False
+    while time.monotonic() < deadline:
+        pages = [(tab, _live_url(tab)) for tab in context.pages if not tab.is_closed()]
+        if not pages:
             break
-
-        # Show URL change so user knows script is working
-        if current_url != last_url:
-            print(f"[Session] URL changed → {current_url[:80]}")
-            last_url = current_url
-
-        # Handle checkpoint / OTP / post-signup onboarding pages across any open tab
-        if any("/checkpoint" in u or "/challenge" in u or "/onboarding" in u for u in urls):
-            print("\n[Session] ⚠️  LinkedIn needs verification/OTP or signup onboarding.")
-            print("[Session]    Complete it in the browser window.")
-            print("[Session]    Press ENTER here AFTER you see your LinkedIn feed.\n")
-            input("[Session] ▶ Press ENTER when on LinkedIn feed → ")
-            _human_pause(2, 3)
-            pages = [p for p in context.pages if not p.is_closed()]
-            active_page = next((p for p in pages if _is_on_feed(p.url or "")), pages[0])
-            current_url = active_page.url or ""
-
-        # Check if any tab reached LinkedIn feed/home/network
-        feed_page = next((p for p in context.pages if not p.is_closed() and _is_on_feed(p.url or "")), None)
+        feed_page = next((tab for tab, url in pages if _is_on_feed(url)), None)
         if feed_page is not None:
-            print("\n[Session] ✅ Login detected!")
-            _human_pause(1, 2)
             save_cookies(context)
-            print("[Session] ✅ Session saved — future runs are fully automatic!")
-            return
+            print("[Session] Login detected and session saved.")
+            return feed_page
 
-        # Fallback: detect a brand-new li_at cookie (e.g. Google OAuth popup or another tab)
+        linkedin_tabs = [(tab, path) for tab, url in pages if (path := _linkedin_path(url))]
+        verifying = any(path.startswith(("/checkpoint", "/challenge", "/onboarding")) for _, path in linkedin_tabs)
+        if verifying and not verification_notice:
+            print("[Session] Complete LinkedIn verification in the browser. Login checks will continue.")
+        verification_notice = verifying
+
         current_li_at = {
-            c.get("value")
-            for c in context.cookies("https://www.linkedin.com")
-            if c.get("name") == "li_at" and c.get("value")
+            cookie["value"] for cookie in context.cookies("https://www.linkedin.com")
+            if cookie.get("name") == "li_at" and cookie.get("value")
         }
-        if current_li_at - initial_li_at:
-            print("\n[Session] ✅ New LinkedIn session cookie detected — verifying feed...")
-            resilient_goto(active_page, "https://www.linkedin.com/feed/", timeout_ms=30000)
-            _human_pause(1, 2)
-            if _is_on_feed(active_page.url or ""):
+        if not verifying and (_enter_pressed() or current_li_at - observed_li_at):
+            observed_li_at = current_li_at
+            candidate_page = linkedin_tabs[0][0] if linkedin_tabs else pages[0][0]
+            resilient_goto(candidate_page, "https://www.linkedin.com/feed/", timeout_ms=30000)
+            if _is_on_feed(_live_url(candidate_page)):
                 save_cookies(context)
-                print("[Session] ✅ Session saved — future runs are fully automatic!")
-                return
+                print("[Session] Login detected and session saved.")
+                return candidate_page
+        time.sleep(2)
 
-        # Show progress dot every 10 seconds
-        if elapsed % 10 == 0:
-            print(f"[Session] Still waiting... {elapsed}s | Current URL: {current_url[:60]}")
-
-    # ── Timeout fallback — ask user to confirm manually ───────
-    print("\n[Session] Auto-detect timed out after 5 minutes.")
-    print("[Session] If you are now on your LinkedIn feed, press ENTER.")
-    print("[Session] The script will verify and save the session.\n")
-    input("[Session] ▶ Press ENTER when you are on LinkedIn feed → ")
-
-    _human_pause(1, 2)
-
-    # Navigate to feed explicitly to verify
-    resilient_goto(active_page, "https://www.linkedin.com/feed/", timeout_ms=30000)
-    _human_pause(2, 3)
-
-    if _is_on_feed(active_page.url or ""):
-        save_cookies(context)
-        print("[Session] ✅ Session saved!")
-        return
-
-    print("[Session] ❌ Still not on feed. Please re-run the script and try again.")
-    raise Exception("LinkedIn login could not be confirmed")
+    raise RuntimeError("LinkedIn login could not be confirmed. Re-run session setup and wait for the feed.")
 
 
 def _is_on_feed(url: str) -> bool:
-    return any(x in url for x in ["/feed", "/mynetwork", "/home"])
+    path = _linkedin_path(url)
+    return path.lstrip("/").split("/", 1)[0] in ("feed", "mynetwork", "home")
 
 
 def get_authenticated_browser():
@@ -418,7 +388,7 @@ def get_authenticated_browser():
             context, page = _build_persistent_context(playwright, headless=False)
             active_context = context
 
-        manual_login(page, context)
+        page = manual_login(page, context)
 
         # If user prefers headless scraping, restart in headless mode with refreshed profile
         if Config.HEADLESS:

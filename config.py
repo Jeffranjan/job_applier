@@ -88,6 +88,8 @@ class Config:
     BEDROCK_MODEL_ID: str = "us.amazon.nova-lite-v1:0"
     GEMINI_API_KEY: str = ""
     GEMINI_MODEL: str = "gemini-2.5-flash"
+    GEMINI_BACKUP_MODEL: str = ""
+    GEMINI_DRAFT_MAX_OUTPUT_TOKENS: int = 0
     GROK_API_KEY: str = ""
     GROK_MODEL: str = "grok-2-latest"
     GROK_BASE_URL: str = "https://api.x.ai/v1"
@@ -235,6 +237,8 @@ class Config:
 
         cls.GEMINI_API_KEY = (get("GEMINI_API_KEY") or get("GOOGLE_API_KEY") or "").strip()
         cls.GEMINI_MODEL = get("GEMINI_MODEL", "gemini-2.5-flash").strip()
+        cls.GEMINI_BACKUP_MODEL = get("GEMINI_BACKUP_MODEL").strip()
+        cls.GEMINI_DRAFT_MAX_OUTPUT_TOKENS = int(get("GEMINI_DRAFT_MAX_OUTPUT_TOKENS", "0") or "0")
 
         raw_grok_key = (get("GROK_API_KEY") or get("GROQ_API_KEY") or get("XAI_API_KEY") or "").strip()
         cls.GROK_API_KEY = raw_grok_key
@@ -460,6 +464,8 @@ class Config:
         errors = []
         if cls.AI_PROVIDER not in ("bedrock", "gemini", "grok", "ollama"):
             errors.append(f"Unsupported AI_PROVIDER '{cls.AI_PROVIDER}' (expected 'bedrock', 'gemini', 'grok', or 'ollama')")
+        if cls.GEMINI_DRAFT_MAX_OUTPUT_TOKENS < 0:
+            errors.append("GEMINI_DRAFT_MAX_OUTPUT_TOKENS must be zero or positive")
         if cls.AI_FALLBACK_PROVIDER not in ("", "none", "bedrock", "gemini", "grok", "ollama"):
             errors.append(
                 f"Unsupported AI_FALLBACK_PROVIDER '{cls.AI_FALLBACK_PROVIDER}' "

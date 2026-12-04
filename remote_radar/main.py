@@ -33,7 +33,7 @@ from remote_radar.database.mongo_handler import RemoteRadarMongoHandler
 from remote_radar.scraper.feed_fetcher import fetch_all_remote_feeds, FETCHERS
 from config import Config as BaseConfig
 from ai.relevance_filter import K8S_ROLE_REGEX
-from mailer.email_verifier import verify_email
+from mailer.email_verifier import DNS_TEMPORARY_FAILURE, verify_email
 
 EXPORT_CSV = ROOT / "exports" / "remote_contract_jobs.csv"
 EXPORT_CSV_K8S = ROOT / "exports" / "remote_contract_jobs_k8s.csv"
@@ -95,10 +95,10 @@ def is_remote_job_relevant(job: dict) -> tuple[bool, str]:
     if any(nt in title_low for nt in non_target_titles):
         return False, f"Non-engineering title excluded: {title}"
 
-    # Title must name a DevOps / Cloud / SRE / Platform / Infra role (RR_TITLE_KEYWORDS)
+    # Title must match the active profile's configured roles.
     title_norm = re.sub(r"[/_\-&|,()]+", " ", title_low)
     if not any(_word_in(t, title_norm) for t in Config.TITLE_KEYWORDS):
-        return False, f"Not a DevOps/Cloud title: {title}"
+        return False, f"Title does not match target roles: {title}"
     # AI/ML/data titles excluded unless also an infra role ("ML Platform Engineer", "MLOps/Infra")
     if any(t in title_low for t in Config.EXCLUDE_TITLE_KEYWORDS) and not re.search(
             r"\b(?:devops|sre|platform|infrastructure|infra|mlops|reliability|kubernetes)\b", title_norm):
@@ -309,7 +309,8 @@ def run_pipeline(args=None):
             if ok:
                 verified.append(rec)
             elif em:
-                db.mark_email_invalid(em, reason or "invalid_mx")
+                if reason != DNS_TEMPORARY_FAILURE:
+                    db.mark_email_invalid(em, reason or "invalid_mx")
         print(f"[Step 3] ✅ {len(verified)} MX-verified emails ready (dry_run={dry_run})")
     else:
         print("[Step 3] ⏭️  Emailing skipped (--no-email / --scrape-only)")

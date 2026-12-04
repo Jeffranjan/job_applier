@@ -36,7 +36,10 @@ if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 ROOT = Path(__file__).resolve().parent.parent
-if str(ROOT) not in sys.path:
+# A direct launch puts company_intel/ first, where http.py can shadow http.client.
+if not __package__ and sys.path and Path(sys.path[0]).resolve() == ROOT / "company_intel":
+    sys.path[0] = str(ROOT)
+elif str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from company_intel.config import CompanyIntelConfig as Config  # noqa: E402

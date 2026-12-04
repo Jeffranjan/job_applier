@@ -279,13 +279,11 @@ def run_pipeline(args=None):
     if args is None:
         args = parse_args()
 
-    # Load profile overrides if provided
-    if getattr(args, "profile", None):
-        Config.load_profile(args.profile)
-    # The shared mailer / AI writer read the root Config (sender, signature, pitch, Mongo URI):
-    # load the SAME profile there, otherwise emails would go out with the default .env identity.
+    # Use the same profile for platform settings and the shared mailer.
     from config import Config as BaseConfig
     BaseConfig.load(getattr(args, "profile", None))
+    if BaseConfig.PROFILE_NAME != "default":
+        Config.load_profile(BaseConfig.PROFILE_NAME)
 
     cooldown_days = args.cooldown if getattr(args, "cooldown", None) is not None else Config.APPLY_COOLDOWN_DAYS
     max_applies = args.limit if getattr(args, "limit", None) is not None else Config.MAX_APPLIES_PER_DAY
@@ -537,9 +535,9 @@ def run_pipeline(args=None):
     elif not auto_apply_enabled:
         print("\n[Apply] ⏭️  WF_AUTO_APPLY=false — Skipping native apply step")
 
-    # ── STEP 4-6: Recruiter Cold Outreach (Skipped if --no-email or apply-only focus) ─
-    if no_email or apply_only:
-        print("\n[Pipeline] ⏭️  Email outreach skipped (--no-email or apply-only active).")
+    # ── STEP 4-6: Recruiter Cold Outreach ─
+    if no_email or apply_only or dry_run:
+        print("\n[Pipeline] ⏭️  Email outreach skipped (--no-email, apply-only, or dry-run active).")
         _print_summary(start_time, all_jobs, apply_results, [], 0, db)
         db.close()
         return
@@ -586,12 +584,12 @@ def run_pipeline(args=None):
     verified = []
     for rec in pending_emails:
         em = rec.get("email", "")
-        ok, _ = verify_email(em)
+        ok, reason = verify_email(em)
         if ok:
-            print(f"[Verifier] ✅ {em} → Active Mail Server confirmed")
+            print(f"[Verifier] ✅ {em} → Mail domain verified")
             verified.append(rec)
         else:
-            print(f"[Verifier] ❌ {em} → MX not found — skipped")
+            print(f"[Verifier] ❌ {em} → {reason} — skipped")
 
     print(f"[Pipeline] 🎯 {len(verified)} verified emails ready to send")
 
@@ -610,7 +608,7 @@ def run_pipeline(args=None):
         post    = rec.get("post_text", "")
 
         print(f"\n[AI Mailer] [{i}/{len(to_send)}] Generating email for: {email}")
-        body    = generate_email_body(post, company)
+        body    = generate_email_body(post, company, source="Wellfound")
         subject = generate_subject_line(post, company)
 
         # ── STEP 7: Send ─────────────────────────────────────────
