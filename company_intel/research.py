@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from urllib.parse import urlparse
 
 from company_intel import extractors as ex
+from company_intel import signals
 from company_intel.enrichers import JOB_FETCHERS, github_org, relevant_jobs, wikidata_lookup
 
 PAGE_PRIORITY = ("team", "about", "product", "pricing", "careers", "contact", "customers", "press")
@@ -183,6 +184,17 @@ def research_company(company: dict, client, cfg) -> dict:
     funding = ex.extract_funding(" ".join(full_text))
     profile["funding"].update(funding)
 
+    # ── 1b. What they're doing NOW: their own blog / changelog feed ──
+    if home and getattr(cfg, "USE_FEEDS", True):
+        try:
+            posts, feed_url = signals.recent_posts(client, profile["website"], home[1])
+        except Exception as err:
+            posts, feed_url = [], None
+            profile["errors"].append(f"feed: {err}")
+        if posts:
+            profile["recent_posts"], profile["feed_url"] = posts, feed_url
+            page_texts["updates"] = "Recent posts: " + "; ".join(f"{p['title']} ({p['date']})" for p in posts)
+
     # ── 2. Job boards (official public APIs) ───────────────
     prefetched: dict[str, list[dict]] = {}
     if not profile["job_boards"]:
@@ -257,6 +269,19 @@ def research_company(company: dict, client, cfg) -> dict:
                 profile["socials"].setdefault("x", f"https://x.com/{gh['twitter_username']}")
 
     profile["founders"] = _merge_founders(wd.get("founders", []), jsonld_founders, site_founders)
+
+    # ── 4a. Hacker News (official API): launches & the founders in their own words ──
+    if getattr(cfg, "USE_HN", True):
+        try:
+            hn = signals.hacker_news(client, domain, profile.get("name"))
+        except Exception as err:
+            hn = []
+            profile["errors"].append(f"hacker news: {err}")
+        if hn:
+            profile["hn"] = hn
+            voice = next((h["founder_text"] for h in hn if h.get("founder_text")), "")
+            if voice:
+                page_texts["launch"] = f"Founders' own post on Hacker News: {voice}"
 
     # ── 4b. Company & product information ──────────────────
     yc = profile.get("yc") or {}

@@ -247,6 +247,9 @@ def run_pipeline(args=None):
         Config.SOURCE = args.source
     if getattr(args, "no_ai", False):
         Config.AI_SUMMARY = False
+    # --review / --send / --assisted-batch only make sense for outreach: never start a research run by accident
+    if getattr(args, "review", False) or getattr(args, "send", False) or getattr(args, "assisted_batch", None):
+        args.outreach = True
 
     try:
         db = CompanyIntelDB(Config.MONGO_URI, Config.MONGO_DB, Config.COLLECTION)
@@ -265,7 +268,8 @@ def run_pipeline(args=None):
                      dry_run=bool(getattr(args, "dry_run", False)) or BaseConfig.DRY_RUN,
                      limit=getattr(args, "limit", None), redraft=bool(getattr(args, "redraft", False)),
                      export_dir=EXPORT_DIR, batch=getattr(args, "assisted_batch", None),
-                     answers=getattr(args, "answers", None))
+                     answers=getattr(args, "answers", None), review=bool(getattr(args, "review", False)),
+                     send=bool(getattr(args, "send", False)))
         db.close()
         return
     if getattr(args, "status", False):
@@ -403,9 +407,14 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--refresh", action="store_true", help="Re-research companies done recently")
     p.add_argument("--no-ai", action="store_true", help="Skip the AI company & product summary")
     p.add_argument("--outreach", action="store_true",
-                   help="AI-email researched companies: founder or company inbox, one per company, never repeated")
+                   help="AI-draft emails to researched companies for YOUR review (never sent without approval); "
+                        "then --review to approve, --send to send the approved ones")
     p.add_argument("--dry-run", action="store_true", help="With --outreach: draft & save emails, send nothing")
     p.add_argument("--redraft", action="store_true", help="With --outreach: rewrite drafts saved by an earlier dry run")
+    p.add_argument("--review", action="store_true",
+                   help="With --outreach: approve / edit / reject the drafts waiting for review (sends nothing)")
+    p.add_argument("--send", action="store_true",
+                   help="With --outreach: send ONLY the drafts you approved (with --dry-run: list them)")
     p.add_argument("--assisted-batch", choices=["export", "import"], default=None,
                    help="With --outreach: export a prompt pack for ChatGPT/Claude/Gemini, or import its JSON answer")
     p.add_argument("--answers", type=str, default=None, help="With --assisted-batch import: answer file (default: clipboard)")

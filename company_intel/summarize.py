@@ -62,7 +62,7 @@ def build_material(profile: dict, page_texts: dict[str, str], limit: int = 7000)
     for repo in (profile.get("github") or {}).get("top_repos", [])[:3]:
         parts.append(f"[Open-source repo] {repo['name']} ({repo.get('stars', 0)}★, {repo.get('language') or '?'}): {repo.get('description') or ''}")
     budget = max(0, limit - sum(len(x) for x in parts))
-    for kind in ("product", "home", "pricing", "about", "customers"):
+    for kind in ("product", "home", "launch", "pricing", "about", "updates", "customers"):
         text = page_texts.get(kind)
         if text and budget > 300:
             chunk = text[: min(len(text), budget // 2 if kind != "pricing" else 1200)]

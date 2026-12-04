@@ -94,7 +94,9 @@ def contains_secret(text: str) -> bool:
 PLACEHOLDER_RE = re.compile(r"\[[A-Za-z][^\]\n]{1,40}\]|\{\{|\}\}|<[A-Za-z ]{2,30}>|"
                             r"\b(?:your name|company name|lorem ipsum|insert (?:name|company|role|here))\b", re.I)
 # Only the model talking about ITSELF — "deployed large language model inference" is a legit skill.
-AI_SELF_RE = re.compile(r"\bas an ai\b|\bi(?: am|'m) an ai\b|\bas a (?:large )?language model\b|"
+# "As an AI, I…" / "As an AI language model…" is self-talk; "As an AI-first engineer" is a candidate describing themselves.
+AI_SELF_RE = re.compile(r"\bas an ai(?:\s+(?:language\s+)?model|\s+assistant|\s*,|\s+i\b)|\bi(?: am|'m) an ai\b(?!-)|"
+                        r"\bas a (?:large )?language model\b|"
                         r"\bi cannot (?:help|assist|comply)|\bi can't (?:help|assist)|"
                         r"\bhere is (?:the|your) (?:email|note|answer)|\bi'm sorry,? but", re.I)
 URL_RE = re.compile(r"https?://\S+|www\.\S+", re.I)

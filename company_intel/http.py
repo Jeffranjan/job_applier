@@ -6,6 +6,7 @@ size limits. Thread-safe (one instance shared by all worker threads).
 
 from __future__ import annotations
 
+import re
 import threading
 import time
 from urllib import robotparser
@@ -91,6 +92,24 @@ class PoliteClient:
             except UnicodeDecodeError:
                 text = body.decode(r.encoding or "latin-1", errors="replace")
             return r.url, text
+        except (requests.RequestException, OSError):
+            return None
+
+    def get_feed(self, url: str, max_bytes: int = 1_000_000) -> str | None:
+        """Fetch an RSS/Atom feed from a company site (robots.txt-checked, size-capped). Returns XML text or None."""
+        if not self.allowed(url):
+            return None
+        self._throttle(urlparse(url).netloc)
+        try:
+            r = self.session.get(url, timeout=self.timeout, stream=True, allow_redirects=True)
+            ctype = r.headers.get("content-type", "").lower()
+            if r.status_code != 200 or not any(t in ctype for t in ("xml", "rss", "atom")):
+                r.close()
+                return None
+            body = r.raw.read(max_bytes, decode_content=True)
+            r.close()
+            text = body.decode("utf-8", errors="replace")
+            return text if re.search(r"<(rss|feed|rdf:RDF)\b", text[:2000], re.I) else None
         except (requests.RequestException, OSError):
             return None
 

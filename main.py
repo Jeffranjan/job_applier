@@ -195,8 +195,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                         help="With --assisted-batch import: the saved chat answer (default: read the clipboard)")
     parser.add_argument("--no-ai", action="store_true", help="Company Intel: skip the AI company & product summary")
     parser.add_argument("--outreach", action="store_true",
-                        help="Company Intel: AI-email founders/company inboxes of researched companies (one each, never repeated)")
+                        help="Company Intel: AI-draft emails to researched companies for YOUR review "
+                             "(never sent without approval; then --review, then --send)")
     parser.add_argument("--redraft", action="store_true", help="Company Intel outreach: rewrite saved dry-run drafts")
+    parser.add_argument("--review", action="store_true",
+                        help="Company Intel outreach: approve / edit / reject drafts (nothing is sent without approval)")
+    parser.add_argument("--send", action="store_true",
+                        help="Company Intel outreach: send ONLY the drafts you approved")
     parser.add_argument(
         "--apply-only", "--unapplied", "--backlog-only",
         dest="apply_only",

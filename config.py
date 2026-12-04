@@ -84,6 +84,7 @@ class Config:
     YOUR_LOCATION: str = ""
     YOUR_VALUE_PROPOSITION: str = ""
     YOUR_PROJECTS: str = ""            # "Name: what you built & impact; Name2: ..." (used in AI outreach)
+    YOUR_AI_WORKFLOW: str = ""         # how you use AI tools at work (outreach emails); "none" to leave it out
     YOUR_NOTICE_PERIOD: str = ""
 
     # ─── SCREENING / JOB-FORM ANSWERS (Naukri & other apply forms) ───
@@ -234,6 +235,7 @@ class Config:
         cls.YOUR_LOCATION = get_personal("YOUR_LOCATION", "").strip()
         cls.YOUR_VALUE_PROPOSITION = get_personal("YOUR_VALUE_PROPOSITION", "").strip()
         cls.YOUR_PROJECTS = get_personal("YOUR_PROJECTS", "").strip()
+        cls.YOUR_AI_WORKFLOW = get_personal("YOUR_AI_WORKFLOW", "").strip()
         cls.YOUR_NOTICE_PERIOD = get_personal("YOUR_NOTICE_PERIOD", "").strip()
 
         # ─── SCREENING / JOB-FORM ANSWERS ───────────────────

@@ -68,6 +68,8 @@ class CompanyIntelConfig:
     VERIFY_EMAIL_MX: bool = True
     USE_WIKIDATA: bool = True
     USE_GITHUB: bool = True
+    USE_FEEDS: bool = True                  # company blog / changelog RSS-Atom feed (recent updates)
+    USE_HN: bool = True                     # Hacker News launches (founders in their own words)
     AI_SUMMARY: bool = True                 # AI company & product summary (shared AI chain)
     CANDIDATE_ROLE: str = ""
     CANDIDATE_SKILLS: str = ""
@@ -127,6 +129,8 @@ class CompanyIntelConfig:
         cls.VERIFY_EMAIL_MX = _bool(s("CI_VERIFY_EMAIL_MX"), True)
         cls.USE_WIKIDATA = _bool(s("CI_USE_WIKIDATA"), True)
         cls.USE_GITHUB = _bool(s("CI_USE_GITHUB"), True)
+        cls.USE_FEEDS = _bool(s("CI_USE_FEEDS"), True)
+        cls.USE_HN = _bool(s("CI_USE_HN"), True)
         cls.GITHUB_TOKEN = s("GITHUB_TOKEN", "")
         cls.MONGO_URI = BaseConfig.MONGO_URI
         cls.MONGO_DB = BaseConfig.MONGO_DB
