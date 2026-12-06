@@ -71,33 +71,53 @@ def _close_any_blocking_modal(page: Page):
         pass
 
 
+def intro_note_is_safe(text: str, max_words: int = 80) -> bool:
+    """Guardrails before an AI intro note is typed into the Wellfound apply form."""
+    from ai.guardrails import output_problems
+    if not text:
+        return False
+    # small allowance over the requested length; anything far longer is not what was asked for
+    problems = output_problems(text.strip(), min_words=10, max_words=int(max_words * 1.5))
+    if problems:
+        print(f"[Wellfound] 🛡️  Guardrail rejected AI intro note ({'; '.join(problems)}) — using profile note")
+        return False
+    return True
+
+
 def _generate_intro_note(job: dict, your_name: str, your_role: str,
                           your_skills: str, your_exp: str,
                           ollama_base: str, ollama_model: str,
                           max_words: int = 80) -> str:
     """Generate a short AI intro note for the Wellfound apply modal using unified AI or fallback."""
+    from ai.guardrails import UNTRUSTED_NOTE, fence, neutralize
     prompt = (
         f"You are {your_name}, a {your_role} with {your_exp} of experience.\n"
         f"Skills: {your_skills}\n\n"
         f"Write a SHORT (under {max_words} words), confident, professional intro note "
-        f"for a job application to '{job.get('title', 'this role')}' at "
-        f"'{job.get('company', 'this company')}'.\n"
-        f"Job context:\n{job.get('description', '')[:500]}\n\n"
-        "Note: 2-3 sentences only. No greetings, no sign-off. Just the pitch. "
+        f"for a job application to '{neutralize(job.get('title') or 'this role', 120)}' at "
+        f"'{neutralize(job.get('company') or 'this company', 80)}'.\n"
+        f"Job context:\n{fence('job_description', job.get('description', ''), 500)}\n\n"
+        f"{UNTRUSTED_NOTE}\n"
+        "Note: 2-3 sentences only. No greetings, no sign-off, no links or contact details. Just the pitch. "
         "Be direct, articulate, and emphasize your matching skills, measurable impact, or relevant domain expertise."
     )
 
-    # 1. Try unified LLM handler (Bedrock / Gemini / Grok)
+    # 1. Shared AI chain (honours ENABLE_* switches and --ai)
+    ollama_on = False
     try:
         from ai.llm_handler import _generate_text
-        text, _ = _generate_text(prompt, max_tokens=150, temperature=0.7)
-        if text and len(text.split()) >= 10:
+        from config import Config as _Base
+        ollama_on = "ollama" in _Base.ai_provider_chain()
+        text, _ = _generate_text(prompt, max_tokens=150, temperature=0.7, purpose="intro_note")
+        if intro_note_is_safe(text, max_words):
             return text.strip()
     except Exception:
         pass
 
-    # 2. Try Ollama if running
+    # 2. Wellfound's own Ollama model — only when Ollama is switched on (ENABLE_OLLAMA / --ai)
     try:
+        if not ollama_on:
+            raise RuntimeError("ollama disabled")
         resp = requests.post(
             f"{ollama_base}/api/generate",
             json={"model": ollama_model, "prompt": prompt,
@@ -105,7 +125,7 @@ def _generate_intro_note(job: dict, your_name: str, your_role: str,
             timeout=10,
         )
         text = (resp.json().get("response") or "").strip()
-        if text and len(text.split()) >= 10:
+        if intro_note_is_safe(text, max_words):
             return text
     except Exception:
         pass
@@ -130,167 +150,159 @@ def _generate_intro_note(job: dict, your_name: str, your_role: str,
     )
 
 
-def _handle_screening_questions(modal, candidate: dict) -> list[str]:
+# Page script 1: list every unanswered question in the apply modal (text boxes, radios, checkboxes, dropdowns),
+# tagging each field with data-ja-qid so the answers can be put back exactly where they belong.
+EXTRACT_QUESTIONS_JS = r"""(m) => {
+    const qs = [];
+    let n = 0;
+    // a retry must never reuse markers from an earlier pass (answers would land in the wrong field)
+    for (const old of m.querySelectorAll('[data-ja-qid]')) {
+        old.removeAttribute('data-ja-qid'); old.removeAttribute('data-ja-opt'); old.removeAttribute('data-ja-index');
+    }
+    const textOf = el => (el ? (el.innerText || el.textContent || '') : '').replace(/\s+/g, ' ').trim();
+    const esc = s => (window.CSS && CSS.escape) ? CSS.escape(s) : s.replace(/"/g, '\\"');
+    const visible = el => !!(el.offsetParent || el.getClientRects().length);
+    function labelFor(el, exclude) {
+        // for a radio/checkbox, its own <label for> / aria-label is the OPTION text, not the question
+        const isOption = el.type === 'radio' || el.type === 'checkbox';
+        if (el.id && !isOption) {
+            const l = m.querySelector(`label[for="${esc(el.id)}"]`);
+            if (l && textOf(l)) return textOf(l);
+        }
+        const al = isOption ? '' : el.getAttribute('aria-label');
+        if (al && al.trim()) return al.trim();
+        const lb = el.getAttribute('aria-labelledby');
+        if (lb) {
+            const t = lb.split(/\s+/).map(id => textOf(document.getElementById(id))).join(' ').trim();
+            if (t) return t;
+        }
+        const fs = el.closest('fieldset');
+        if (fs) { const lg = fs.querySelector('legend'); if (lg && textOf(lg)) return textOf(lg); }
+        const wrap = el.closest('label');
+        if (wrap && el.type !== 'radio' && el.type !== 'checkbox' && textOf(wrap)) return textOf(wrap);
+        let p = el.parentElement;
+        for (let i = 0; i < 6 && p && p !== m; i++) {
+            for (const h of p.querySelectorAll('label, legend, [class*="label"], [class*="title"], [class*="question"]')) {
+                if (h.contains(el) || h.querySelector('input, textarea, select')) continue;
+                const t = textOf(h);
+                if (t && !(exclude || []).includes(t)) return t;
+            }
+            p = p.parentElement;
+        }
+        return '';
+    }
+    const required = (el, q) => !!(el.required || el.getAttribute('aria-required') === 'true' || /\*\s*$/.test(q || ''));
+
+    for (const el of m.querySelectorAll('textarea, input')) {
+        const t = (el.type || 'text').toLowerCase();
+        if (el.tagName !== 'TEXTAREA' &&
+            ['hidden', 'submit', 'button', 'file', 'radio', 'checkbox', 'password', 'search', 'image', 'reset'].includes(t)) continue;
+        if (el.disabled || el.readOnly || !visible(el) || (el.value && el.value.trim())) continue;
+        // searchable dropdowns (react-select, location typeahead) are not free-text questions: typing an answer
+        // into them would only filter the list, so they are left for the site's own default / the person
+        if (el.getAttribute('role') === 'combobox' || el.getAttribute('aria-autocomplete') ||
+            el.closest('[role="combobox"], [class*="select__"], [class*="Select-"]')) continue;
+        const qid = 'q' + (++n);
+        el.setAttribute('data-ja-qid', qid);
+        const q = labelFor(el) || '';
+        const kind = el.tagName === 'TEXTAREA' ? 'textarea' : (['email', 'tel', 'url', 'number'].includes(t) ? t : 'text');
+        qs.push({qid, kind, question: q, placeholder: el.placeholder || '', options: [],
+                 required: required(el, q), maxlength: el.maxLength > 0 ? el.maxLength : null});
+    }
+
+    const groups = {};
+    let anon = 0;
+    for (const el of m.querySelectorAll('input[type="radio"], input[type="checkbox"]')) {
+        if (el.disabled) continue;
+        const key = el.type + ':' + (el.name || ('__anon' + (++anon)));
+        (groups[key] = groups[key] || []).push(el);
+    }
+    const optText = e => textOf(e.closest('label')) ||
+        (e.id && textOf(m.querySelector(`label[for="${esc(e.id)}"]`))) || textOf(e.parentElement) || e.value || '';
+    for (const key in groups) {
+        const els = groups[key];
+        if (els[0].type === 'radio' && els.some(e => e.checked)) continue;
+        if (els[0].type === 'checkbox' && els.every(e => e.checked)) continue;
+        const qid = 'q' + (++n);
+        els.forEach((e, i) => { e.setAttribute('data-ja-qid', qid); e.setAttribute('data-ja-opt', String(i)); });
+        const options = els.map(optText);
+        let kind = els[0].type === 'radio' ? 'radio' : (els.length > 1 ? 'checkboxes' : 'checkbox');
+        let q = labelFor(els[0], options);
+        if (kind === 'checkbox' && (!q || q === options[0])) q = options[0];
+        qs.push({qid, kind, question: q, placeholder: '', options: kind === 'checkbox' ? [] : options,
+                 required: els.some(e => e.required), maxlength: null});
+    }
+
+    for (const sel of m.querySelectorAll('select')) {
+        if (sel.disabled || (sel.selectedIndex > 0 && sel.value)) continue;
+        const qid = 'q' + (++n);
+        sel.setAttribute('data-ja-qid', qid);
+        const options = [], index = [];
+        for (let i = 0; i < sel.options.length; i++) {
+            const o = sel.options[i], t = (o.text || '').trim();
+            if (i === 0 && (!o.value || /^(select|choose|please|--|-)/i.test(t))) continue;
+            options.push(t); index.push(i);
+        }
+        sel.setAttribute('data-ja-index', JSON.stringify(index));
+        qs.push({qid, kind: 'select', question: labelFor(sel), placeholder: '', options,
+                 required: !!sel.required, maxlength: null});
+    }
+    return qs;
+}"""
+
+# Page script 2: apply the decided answers (option answers arrive as option indexes, never as free text).
+FILL_ANSWERS_JS = r"""(m, plan) => {
+    const done = [];
+    function setVal(el, val) {
+        const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+        const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+        if (setter) setter.call(el, val); else el.value = val;
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+        el.dispatchEvent(new Event('blur', { bubbles: true }));
+    }
+    function tick(e) {
+        if (e.checked) return;
+        try { (e.closest('label') || e).click(); } catch (x) {}
+        if (!e.checked) { e.checked = true; e.dispatchEvent(new Event('change', { bubbles: true })); }
+    }
+    for (const step of plan) {
+        const els = Array.from(m.querySelectorAll(`[data-ja-qid="${step.qid}"]`));
+        if (!els.length) continue;
+        if (step.kind === 'select') {
+            const sel = els[0];
+            const map = JSON.parse(sel.getAttribute('data-ja-index') || '[]');
+            const real = map[step.indexes[0]];
+            if (real !== undefined) { sel.selectedIndex = real; sel.dispatchEvent(new Event('change', { bubbles: true })); done.push(step.qid); }
+        } else if (step.kind === 'radio' || step.kind === 'checkboxes' || step.kind === 'checkbox') {
+            for (const e of els) {
+                if (step.indexes.includes(Number(e.getAttribute('data-ja-opt') || '0'))) tick(e);
+            }
+            done.push(step.qid);
+        } else {
+            setVal(els[0], step.value);
+            done.push(step.qid);
+        }
+    }
+    return done;
+}"""
+
+
+def _handle_screening_questions(modal, candidate: dict, job: dict | None = None, generate=None) -> list[str]:
     """
-    Auto-detect and fill screening questions inside Wellfound apply modal:
-    - Textareas: pitch / intro note / 'why us' note
-    - Text inputs: Phone, LinkedIn, GitHub, Portfolio, Salary, Experience, etc.
-    - Radio buttons: Work auth (Yes), Visa sponsorship (No), Relocation (Yes), etc.
-    - Checkboxes: Consent / terms / confirmation
+    Answer the apply modal's questions from the candidate profile:
+    rules (contact, social links, salary, notice, experience, work authorization, consent, EEO)
+    → AI for the rest (one request per form, options only) → sensible fallback (never a bare "Yes").
     """
-    return modal.evaluate("""(m, c) => {
-        const logs = [];
+    from ai.form_answers import answer_questions, fill_plan
 
-        function setVal(el, val) {
-            const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-            const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
-            if (setter) setter.call(el, val);
-            else el.value = val;
-            el.dispatchEvent(new Event('input', { bubbles: true }));
-            el.dispatchEvent(new Event('change', { bubbles: true }));
-        }
-
-        // 1. Textareas (intro note / cover letter / 'why this company')
-        const textareas = m.querySelectorAll('textarea');
-        for (const ta of textareas) {
-            if (!ta.value.trim() && !ta.disabled) {
-                setVal(ta, c.intro_note || `I am a Software Engineer with strong hands-on expertise in backend development, cloud platforms (AWS/GCP), and DevOps/automation (Docker, Kubernetes, CI/CD). Excited to bring strong engineering and cloud practices to your team.`);
-                logs.push(`Filled textarea [${ta.name || 'note'}]`);
-            }
-        }
-
-        // 2. Text / Tel / URL Inputs
-        const textInputs = m.querySelectorAll('input[type="text"], input[type="tel"], input[type="url"], input:not([type])');
-        for (const inp of textInputs) {
-            if (inp.disabled || inp.value.trim()) continue;
-
-            // Gather context from label, placeholder, name
-            let label = '';
-            let p = inp.parentElement;
-            for (let i = 0; i < 4 && p && p !== m; i++) {
-                const lbl = p.querySelector('label, [class*="label"], [class*="title"], [class*="question"]');
-                if (lbl && lbl !== inp && !lbl.querySelector('input')) {
-                    label = lbl.innerText.toLowerCase();
-                    break;
-                }
-                p = p.parentElement;
-            }
-            const name = (inp.name || '').toLowerCase();
-            const placeholder = (inp.placeholder || '').toLowerCase();
-            const ctx = `${label} ${name} ${placeholder}`;
-
-            if (/phone|mobile|tel|number/i.test(ctx)) {
-                setVal(inp, c.mobile);
-                logs.push(`Filled phone: ${c.mobile}`);
-            } else if (/linkedin/i.test(ctx)) {
-                setVal(inp, c.linkedin);
-                logs.push(`Filled linkedin: ${c.linkedin}`);
-            } else if (/github|git/i.test(ctx)) {
-                setVal(inp, c.github);
-                logs.push(`Filled github: ${c.github}`);
-            } else if (/website|portfolio|url/i.test(ctx)) {
-                setVal(inp, c.linkedin || c.github);
-                logs.push(`Filled portfolio: ${c.linkedin || c.github}`);
-            } else if (/salary|compensation|expected/i.test(ctx)) {
-                setVal(inp, c.salary || 'Competitive');
-                logs.push(`Filled salary: ${c.salary}`);
-            } else if (/year|experience/i.test(ctx)) {
-                setVal(inp, c.exp || '2.5');
-                logs.push(`Filled experience: ${c.exp}`);
-            } else if (/notice|start|availability/i.test(ctx)) {
-                setVal(inp, 'Immediately');
-                logs.push(`Filled availability: Immediately`);
-            } else {
-                setVal(inp, 'Yes');
-                logs.push(`Filled default 'Yes' for [${label || name}]`);
-            }
-        }
-
-        // 3. Radio Groups (screening questions)
-        const radioGroups = {};
-        for (const r of m.querySelectorAll('input[type="radio"]')) {
-            if (!radioGroups[r.name]) radioGroups[r.name] = [];
-            radioGroups[r.name].push(r);
-        }
-        for (const rname in radioGroups) {
-            const group = radioGroups[rname];
-            if (group.some(r => r.checked)) continue;
-            if (group[0].disabled) continue;
-
-            // Find question text
-            let qText = '';
-            let p = group[0].parentElement;
-            for (let i = 0; i < 4 && p && p !== m; i++) {
-                const heading = p.querySelector('label, [class*="label"], [class*="title"], [class*="question"]');
-                if (heading && !heading.querySelector('input[type="radio"]')) {
-                    qText = heading.innerText.toLowerCase();
-                    break;
-                }
-                p = p.parentElement;
-            }
-
-            // Decide choice:
-            // "Do you require sponsorship?" -> choose 'no'
-            // "Are you authorized to work?" / "willing to relocate?" / "18+?" -> choose 'yes'
-            let target = 'yes';
-            if (/require.*sponsor|need.*sponsor|visa.*sponsor/i.test(qText)) {
-                target = 'no';
-            }
-
-            let chosen = null;
-            for (const r of group) {
-                const lbl = (r.closest('label') || r.parentElement)?.innerText.toLowerCase() || '';
-                if (lbl.includes(target)) {
-                    chosen = r;
-                    break;
-                }
-            }
-            if (!chosen) chosen = group[0];
-
-            try {
-                const clickTarget = chosen.closest('label') || chosen;
-                clickTarget.click();
-            } catch (e) {}
-            chosen.checked = true;
-            chosen.dispatchEvent(new Event('change', { bubbles: true }));
-            logs.push(`Selected radio '${target}' for [${qText.substring(0, 35)}...]`);
-        }
-
-        // 4. Checkboxes (consent, terms)
-        for (const cb of m.querySelectorAll('input[type="checkbox"]:not(:checked):not(:disabled)')) {
-            try {
-                const clickTarget = cb.closest('label') || cb;
-                clickTarget.click();
-            } catch (e) {}
-            cb.checked = true;
-            cb.dispatchEvent(new Event('change', { bubbles: true }));
-            logs.push(`Checked checkbox [${cb.name || 'consent'}]`);
-        }
-
-        // 5. Select Dropdowns (Greenhouse / Lever custom questions)
-        for (const sel of m.querySelectorAll('select:not([disabled])')) {
-            if (sel.value && sel.selectedIndex > 0) continue;
-            let chosenIndex = -1;
-            for (let i = 1; i < sel.options.length; i++) {
-                const optText = (sel.options[i].text || '').toLowerCase();
-                const optVal = (sel.options[i].value || '').toLowerCase();
-                if (/yes|authorized|india|remote|full time|bachelor|master|engineering/i.test(optText + ' ' + optVal)) {
-                    chosenIndex = i;
-                    break;
-                }
-            }
-            if (chosenIndex === -1 && sel.options.length > 1) {
-                chosenIndex = 1;
-            }
-            if (chosenIndex > 0) {
-                sel.selectedIndex = chosenIndex;
-                sel.dispatchEvent(new Event('change', { bubbles: true }));
-                logs.push(`Selected option '${sel.options[chosenIndex].text.trim()}' for dropdown [${sel.name || 'select'}]`);
-            }
-        }
-
-        return logs;
-    }""", candidate)
+    questions = modal.evaluate(EXTRACT_QUESTIONS_JS) or []
+    if not questions:
+        return []
+    answers, logs = answer_questions(questions, candidate, job or {}, intro_note=candidate.get("intro_note", ""),
+                                     generate=generate)
+    modal.evaluate(FILL_ANSWERS_JS, fill_plan(questions, answers))
+    return logs
 
 
 def auto_apply_to_job(
@@ -450,20 +462,22 @@ def auto_apply_to_job(
             ollama_base, ollama_model, max_note_words
         )
 
-        candidate_data = {
-            "name":       your_name,
-            "role":       your_role,
-            "skills":     your_skills,
-            "exp":        your_exp,
-            "mobile":     your_mobile,
-            "linkedin":   your_linkedin,
-            "github":     your_github,
-            "salary":     "Competitive / Flexible",
-            "intro_note": intro_note,
-        }
+        from config import Config as _Base
+        candidate_data = {**_Base.screening_profile()}
+        candidate_data.update({k: v for k, v in {
+            "name": your_name, "role": your_role, "skills": your_skills, "exp": your_exp,
+            "mobile": your_mobile,
+        }.items() if v})
+        socials = dict(candidate_data.get("socials") or {})
+        if your_linkedin:
+            socials.setdefault("linkedin", your_linkedin)
+        if your_github:
+            socials.setdefault("github", your_github)
+        candidate_data["socials"] = socials
+        candidate_data["intro_note"] = intro_note
 
         # ── Auto-fill screening questions & textareas ─────────────
-        screening_logs = _handle_screening_questions(modal, candidate_data)
+        screening_logs = _handle_screening_questions(modal, candidate_data, job)
         for log in screening_logs:
             print(f"[WF Apply] 📝 {log}")
 

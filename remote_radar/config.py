@@ -90,6 +90,7 @@ class RemoteRadarConfig:
         if kubernetes:
             BaseConfig.enable_kubernetes_mode()
         s = BaseConfig.setting
+        ps = BaseConfig.profile_setting  # per-person keys: never from root .env
 
         cls.PROFILE_NAME = BaseConfig.PROFILE_NAME
         cls.SOURCES = _list(s("RR_SOURCES", DEFAULT_SOURCES))
@@ -98,19 +99,35 @@ class RemoteRadarConfig:
         cls.KUBERNETES_MODE = kubernetes
         cls.SEND_EMAILS = True
         cls.MAX_TARGET_EXPERIENCE = float(s("RR_MAX_TARGET_EXPERIENCE", str(BaseConfig.MAX_TARGET_EXPERIENCE)))
+        # RR_* settings > DevOps defaults (DevOps profiles) > the active profile's own role terms
+        devops = kubernetes or BaseConfig.is_devops_track()
+        own_terms = ",".join(BaseConfig.role_terms())
         if kubernetes:
             cls.TARGET_ROLE_KEYWORDS = list(BaseConfig.TARGET_ROLE_KEYWORDS)  # K8s keywords
         else:
-            cls.TARGET_ROLE_KEYWORDS = [k.lower() for k in _list(s("RR_TARGET_ROLE_KEYWORDS", DEFAULT_RR_KEYWORDS))]
-        cls.TITLE_KEYWORDS = [k.lower() for k in _list(s("RR_TITLE_KEYWORDS", DEFAULT_RR_TITLE_KEYWORDS))]
-        cls.EXCLUDE_TITLE_KEYWORDS = [k.lower() for k in _list(s("RR_EXCLUDE_TITLE_KEYWORDS", DEFAULT_RR_EXCLUDE_TITLE))]
+            cls.TARGET_ROLE_KEYWORDS = [k.lower() for k in _list(ps("RR_TARGET_ROLE_KEYWORDS",
+                                                                   DEFAULT_RR_KEYWORDS if devops else own_terms))]
+        cls.TITLE_KEYWORDS = [k.lower() for k in _list(ps("RR_TITLE_KEYWORDS",
+                                                         DEFAULT_RR_TITLE_KEYWORDS if devops else own_terms))]
+        excludes = [k.lower() for k in _list(ps("RR_EXCLUDE_TITLE_KEYWORDS", DEFAULT_RR_EXCLUDE_TITLE))]
+        if not devops and not ps("RR_EXCLUDE_TITLE_KEYWORDS"):
+            # never exclude the profile's own field (e.g. "data analyst" for an analyst profile)
+            import re
+
+            def _overlaps(a: str, b: str) -> bool:   # whole words, so "ai" never matches inside "maintainer"
+                return bool(re.search(rf"\b{re.escape(a)}\b", b) or re.search(rf"\b{re.escape(b)}\b", a))
+
+            mine = BaseConfig.role_terms()
+            excludes = [x for x in excludes if not any(_overlaps(x, t) for t in mine)]
+        cls.EXCLUDE_TITLE_KEYWORDS = excludes
 
         default_search = (
             "kubernetes,k8s,openshift,platform engineer kubernetes,devops kubernetes" if kubernetes
-            else "devops,kubernetes,site reliability,cloud engineer,platform engineer"
+            else "devops,kubernetes,site reliability,cloud engineer,platform engineer" if devops
+            else ",".join(BaseConfig.search_terms(8))
         )
         key = "RR_KUBERNETES_SEARCH_KEYWORDS" if kubernetes else "RR_SEARCH_KEYWORDS"
-        cls.SEARCH_KEYWORDS = _list(s(key, default_search))
+        cls.SEARCH_KEYWORDS = _list(ps(key, default_search))
 
         cls.YOUR_NAME = BaseConfig.YOUR_NAME
         cls.YOUR_ROLE = BaseConfig.YOUR_ROLE
@@ -135,7 +152,7 @@ class RemoteRadarConfig:
             print("  Role Focus       : ☸️  KUBERNETES ONLY (--kubernetes)")
         print(f"  Max Target Exp   : <= {cls.MAX_TARGET_EXPERIENCE:.1f} years")
         print(f"  Contract Priority: {'✅ Yes' if cls.CONTRACT_FIRST else 'No'}")
-        print(f"  AI Provider      : {BaseConfig.AI_PROVIDER} (fallback: {BaseConfig.AI_FALLBACK_PROVIDER})")
+        print(f"  AI chain         : {BaseConfig.ai_chain_label()}")
         print(f"  Candidate        : {cls.YOUR_NAME} ({cls.YOUR_ROLE})")
         print(f"  SMTP Email       : {cls.SMTP_EMAIL}")
         print(f"  MongoDB DB       : {cls.MONGO_DB}")

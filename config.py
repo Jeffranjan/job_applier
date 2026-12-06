@@ -11,8 +11,37 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 ROOT_ENV_PATH = os.path.join(BASE_DIR, ".env")
 PROFILES_DIR = os.path.join(BASE_DIR, "profiles")
 
-# Snapshot shell-exported env vars before reading .env files so shell overrides still win
-_INITIAL_SHELL_ENV = dict(os.environ)
+# Snapshot shell-exported env vars before reading .env files so shell overrides still win.
+# A value identical to the root .env is NOT a shell override: it was copied into os.environ by some
+# load_dotenv() call, and treating it as one would push the root (default person's) data over a
+# named profile — e.g. sending as the wrong person.
+_ROOT_FILE_VALS = dotenv_values(ROOT_ENV_PATH) if os.path.isfile(ROOT_ENV_PATH) else {}
+_INITIAL_SHELL_ENV = {k: v for k, v in os.environ.items()
+                      if not (k in _ROOT_FILE_VALS and (_ROOT_FILE_VALS[k] or "") == v)}
+
+
+def _stdin_is_tty() -> bool:
+    """
+    True only when a person can type into this process. Separate function so tests can simulate one.
+    On Windows, isatty() is also True for the NUL device (Task Scheduler, redirected/automated runs),
+    so ask the OS whether stdin is a real console instead.
+    """
+    import sys
+    try:
+        if not (sys.stdin and sys.stdin.isatty()):
+            return False
+    except (AttributeError, ValueError):
+        return False
+    if sys.platform.startswith("win"):
+        try:
+            import ctypes
+            import msvcrt
+            handle = msvcrt.get_osfhandle(sys.stdin.fileno())
+            mode = ctypes.c_uint32()
+            return bool(ctypes.windll.kernel32.GetConsoleMode(handle, ctypes.byref(mode)))
+        except (OSError, ValueError, AttributeError):
+            return False
+    return True
 
 
 def list_available_profiles() -> list[str]:
@@ -41,6 +70,8 @@ class Config:
     LINKEDIN_SEARCH_QUERIES: list[str] = []
     LINKEDIN_HASHTAGS: list[str] = []
     LINKEDIN_SCRAPE_DAYS: int = 7
+    LINKEDIN_BLOCK_MEDIA: bool = True
+    LINKEDIN_QUERY_COOLDOWN_HOURS: float = 12.0
     MAX_POSTS_PER_SEARCH: int = 50
     SCROLL_PAUSE_TIME: float = 3.0
     HEADLESS: bool = False
@@ -52,6 +83,8 @@ class Config:
     YOUR_EDUCATION: str = ""
     YOUR_LOCATION: str = ""
     YOUR_VALUE_PROPOSITION: str = ""
+    YOUR_PROJECTS: str = ""            # "Name: what you built & impact; Name2: ..." (used in AI outreach)
+    YOUR_AI_WORKFLOW: str = ""         # how you use AI tools at work (outreach emails); "none" to leave it out
     YOUR_NOTICE_PERIOD: str = ""
 
     # ─── SCREENING / JOB-FORM ANSWERS (Naukri & other apply forms) ───
@@ -93,6 +126,25 @@ class Config:
     GROK_BASE_URL: str = "https://api.x.ai/v1"
     OLLAMA_BASE_URL: str = "http://localhost:11434"
     OLLAMA_MODEL: str = "gemma"
+    # Claude (Anthropic) & ChatGPT (OpenAI) — off unless ENABLE_CLAUDE / ENABLE_OPENAI=true
+    ANTHROPIC_API_KEY: str = ""
+    CLAUDE_MODEL: str = "claude-opus-5-5"
+    CLAUDE_EFFORT: str = "low"
+    CLAUDE_MAX_TOKENS: int = 16000
+    OPENAI_API_KEY: str = ""
+    OPENAI_MODEL: str = "gpt-4.1-mini"
+    OPENAI_BASE_URL: str = "https://api.openai.com/v1"
+    # Assisted mode: YOU paste the prompt into ChatGPT / Claude / Gemini in your browser (no API key needed)
+    ASSISTED_SITE: str = "chatgpt"
+    ASSISTED_FOR: set[str] = {"email", "outreach"}
+    ASSISTED_OPEN_BROWSER: bool = True
+    ASSISTED_INPUT: str = "clipboard"
+    ASSISTED_MAX_PER_RUN: int = 25
+    ASSISTED_AUTO_ACCEPT: bool = False
+    ASSISTED_BATCH_SIZE: int = 10
+    # Provider switches: ENABLE_<NAME>=true/false. AI_PROVIDERS (or --ai) = exact ordered chain for a run.
+    AI_PROVIDERS: list[str] = []
+    ENABLED_AI_PROVIDERS: dict[str, bool] = {}
 
     SMTP_HOST: str = "smtp.gmail.com"
     SMTP_PORT: int = 587
@@ -138,6 +190,7 @@ class Config:
 
         env = {**root_vals, **profile_vals, **_INITIAL_SHELL_ENV}
         cls._ENV = env
+        cls._PROFILE_VALS = profile_vals
 
         def get(key: str, default: str = "") -> str:
             val = env.get(key)
@@ -162,6 +215,13 @@ class Config:
         cls.LINKEDIN_SEARCH_QUERIES = [q.strip() for q in raw_queries.split(",") if q.strip()]
         cls.LINKEDIN_HASHTAGS = cls.LINKEDIN_SEARCH_QUERIES
         cls.LINKEDIN_SCRAPE_DAYS = int(get("LINKEDIN_SCRAPE_DAYS", "7") or "7")
+        # Skip images & videos while scraping post text (not during login / security checks)
+        cls.LINKEDIN_BLOCK_MEDIA = get("LINKEDIN_BLOCK_MEDIA", "true").strip().lower() in ("1", "true", "yes", "on")
+        # A search query finished within this many hours is skipped on restart (0 = always search everything)
+        try:
+            cls.LINKEDIN_QUERY_COOLDOWN_HOURS = float(get("LINKEDIN_QUERY_COOLDOWN_HOURS", "12") or "12")
+        except ValueError:
+            cls.LINKEDIN_QUERY_COOLDOWN_HOURS = 12.0
         cls.MAX_POSTS_PER_SEARCH = int(get("MAX_POSTS_PER_SEARCH", "50") or "50")
         cls.SCROLL_PAUSE_TIME = float(get("SCROLL_PAUSE_TIME", "3") or "3")
         cls.HEADLESS = get("HEADLESS", "false").lower() == "true"
@@ -174,6 +234,8 @@ class Config:
         cls.YOUR_EDUCATION = get_personal("YOUR_EDUCATION", "").strip()
         cls.YOUR_LOCATION = get_personal("YOUR_LOCATION", "").strip()
         cls.YOUR_VALUE_PROPOSITION = get_personal("YOUR_VALUE_PROPOSITION", "").strip()
+        cls.YOUR_PROJECTS = get_personal("YOUR_PROJECTS", "").strip()
+        cls.YOUR_AI_WORKFLOW = get_personal("YOUR_AI_WORKFLOW", "").strip()
         cls.YOUR_NOTICE_PERIOD = get_personal("YOUR_NOTICE_PERIOD", "").strip()
 
         # ─── SCREENING / JOB-FORM ANSWERS ───────────────────
@@ -193,10 +255,12 @@ class Config:
         cls.OTHER_SKILL_YEARS = get_personal("OTHER_SKILL_YEARS", "1").strip() or "1"
         cls.MAX_TARGET_EXPERIENCE = float(get_personal("MAX_TARGET_EXPERIENCE", "3") or "3")
 
-        raw_keywords = get_personal(
-            "TARGET_ROLE_KEYWORDS",
-            "devops,sre,cloud engineer,kubernetes,aws,terraform,docker",
-        )
+        # Not set by the profile → derived from its own YOUR_ROLE (e.g. "data analyst, support specialist");
+        # the DevOps list is only the default for DevOps-titled or role-less profiles.
+        default_keywords = "devops,sre,cloud engineer,kubernetes,aws,terraform,docker"
+        if requested != "default" and cls.role_phrases() and not cls.is_devops_track():
+            default_keywords = ",".join(cls.role_phrases())
+        raw_keywords = get_personal("TARGET_ROLE_KEYWORDS", default_keywords)
         cls.TARGET_ROLE_KEYWORDS = [
             kw.strip().rstrip(".,;").lower()
             for kw in raw_keywords.split(",")
@@ -223,8 +287,11 @@ class Config:
         cls.RESUME_PATH = get_personal("RESUME_PATH", "assets/resume.pdf").strip()
 
         # ─── AI PROVIDER & FALLBACK ─────────────────────────
+        _alias = {"chatgpt": "openai", "gpt": "openai", "anthropic": "claude", "groq": "grok", "xai": "grok"}
         cls.AI_PROVIDER = get("AI_PROVIDER", "bedrock").strip().lower()
+        cls.AI_PROVIDER = _alias.get(cls.AI_PROVIDER, cls.AI_PROVIDER)
         cls.AI_FALLBACK_PROVIDER = get("AI_FALLBACK_PROVIDER", "gemini").strip().lower()
+        cls.AI_FALLBACK_PROVIDER = _alias.get(cls.AI_FALLBACK_PROVIDER, cls.AI_FALLBACK_PROVIDER)
         cls.AWS_BEDROCK_REGION = (
             get("AWS_BEDROCK_REGION") or get("AWS_REGION") or get("AWS_DEFAULT_REGION") or "us-east-1"
         ).strip()
@@ -251,6 +318,45 @@ class Config:
 
         cls.OLLAMA_BASE_URL = get("OLLAMA_BASE_URL", "http://localhost:11434").strip()
         cls.OLLAMA_MODEL = get("OLLAMA_MODEL", "gemma").strip()
+
+        cls.ANTHROPIC_API_KEY = get("ANTHROPIC_API_KEY", "").strip()
+        cls.CLAUDE_MODEL = get("CLAUDE_MODEL", "claude-opus-5-5").strip()
+        cls.CLAUDE_EFFORT = get("CLAUDE_EFFORT", "low").strip().lower()
+        try:
+            cls.CLAUDE_MAX_TOKENS = max(1024, int(get("CLAUDE_MAX_TOKENS", "16000") or "16000"))
+        except ValueError:
+            cls.CLAUDE_MAX_TOKENS = 16000   # a typo here must not stop every platform from starting
+        cls.OPENAI_API_KEY = (get("OPENAI_API_KEY") or get("CHATGPT_API_KEY") or "").strip()
+        cls.OPENAI_MODEL = get("OPENAI_MODEL", "gpt-4.1-mini").strip()
+        cls.OPENAI_BASE_URL = get("OPENAI_BASE_URL", "https://api.openai.com/v1").strip().rstrip("/")
+
+        cls.ASSISTED_SITE = get("ASSISTED_SITE", "chatgpt").strip().lower()
+        if cls.ASSISTED_SITE not in ("chatgpt", "claude", "gemini"):
+            cls.ASSISTED_SITE = "chatgpt"
+        # live-apply steps can never wait for a human, whatever the setting says
+        cls.ASSISTED_FOR = {x.strip().lower() for x in get("ASSISTED_FOR", "email,outreach").split(",") if x.strip()} \
+            - {"screening", "intro_note"}
+        cls.ASSISTED_OPEN_BROWSER = get("ASSISTED_OPEN_BROWSER", "true").strip().lower() in ("1", "true", "yes", "on")
+        cls.ASSISTED_INPUT = get("ASSISTED_INPUT", "clipboard").strip().lower()
+        if cls.ASSISTED_INPUT not in ("clipboard", "paste", "file"):
+            cls.ASSISTED_INPUT = "clipboard"
+        cls.ASSISTED_AUTO_ACCEPT = get("ASSISTED_AUTO_ACCEPT", "false").strip().lower() in ("1", "true", "yes", "on")
+        for attr, key, default in (("ASSISTED_MAX_PER_RUN", "ASSISTED_MAX_PER_RUN", 25),
+                                   ("ASSISTED_BATCH_SIZE", "ASSISTED_BATCH_SIZE", 10)):
+            try:
+                setattr(cls, attr, max(1, int(get(key, str(default)) or default)))
+            except ValueError:
+                setattr(cls, attr, default)
+
+        # Existing providers stay on by default (used when configured); Claude & ChatGPT are opt-in.
+        cls.ENABLED_AI_PROVIDERS = {
+            name: get(f"ENABLE_{name.upper()}", "true" if name in cls._DEFAULT_ON else "false").strip().lower()
+            in ("1", "true", "yes", "on")
+            for name in cls.ALL_AI_PROVIDERS
+        }
+        # switches written in .env/profile/shell (vs. defaults) — see ai_provider_chain()
+        cls.EXPLICIT_AI_SWITCHES = {name for name in cls.ALL_AI_PROVIDERS if get(f"ENABLE_{name.upper()}", "").strip()}
+        cls.AI_PROVIDERS = cls._parse_provider_list(get("AI_PROVIDERS", ""))
 
         # ─── SMTP ───────────────────────────────────────────
         cls.SMTP_HOST = get_personal("SMTP_HOST", "smtp.gmail.com").strip()
@@ -322,10 +428,191 @@ class Config:
         if cls.KUBERNETES_KEYWORDS:
             cls.TARGET_ROLE_KEYWORDS = list(cls.KUBERNETES_KEYWORDS)
 
+    # ── Profile-derived role terms (used as defaults by Naukri / Remote Radar / Company Intel) ──
+    # Every module falls back to the ACTIVE profile's own role, so a new profile (any field — support,
+    # analytics, backend, DevOps…) works without copying DevOps defaults. Module settings still win.
+    _WORK_MODE_TERMS = {"remote", "work from home", "wfh", "anywhere", "distributed", "global", "worldwide",
+                        "hybrid", "onsite", "on-site", "contract", "freelance", "full time", "full-time",
+                        "part time", "part-time", "immediate joiner", "india"}
+    _ROLE_NOUNS = ("engineer", "developer", "analyst", "specialist", "manager", "designer", "scientist", "architect",
+                   "consultant", "associate", "executive", "administrator", "representative", "coordinator",
+                   "writer", "marketer", "recruiter", "accountant", "agent", "officer", "strategist", "lead")
+    # Only infra-ENGINEERING titles: "Cloud Sales Executive" or "Platform Product Manager" are not DevOps.
+    _DEVOPS_TRACK_RE = (r"\b(?:devops|devsecops|mlops|sre|site reliability|kubernetes|k8s|"
+                        r"(?:platform|infrastructure|infra|cloud|systems?|reliability|production|release|build)"
+                        r" (?:engineer|engineering|architect|administrator|operations|ops|specialist))\b")
+
+    @classmethod
+    def role_phrases(cls) -> list[str]:
+        """
+        Job-title phrases from YOUR_ROLE, e.g. "Business & Data Analyst | Customer Operations & Support Specialist"
+        → business analyst, data analyst, customer operations specialist, support specialist.
+        Segments without a role noun (skills, "Remote Worldwide") are ignored.
+        """
+        import re as _re
+        out: list[str] = []
+        for segment in (cls.YOUR_ROLE or "").split("|"):
+            segment = _re.sub(r"\(.*?\)", " ", segment).lower()
+            parts = [p.strip() for p in _re.split(r"&|,|/|\band\b", segment) if p.strip()]
+            if not parts:
+                continue
+            head = parts[-1].split()[-1]
+            if head not in cls._ROLE_NOUNS:
+                continue
+            for p in parts:
+                phrase = p if p.split()[-1] in cls._ROLE_NOUNS else f"{p} {head}"
+                out.append(_re.sub(r"\s+", " ", phrase).strip())
+        return list(dict.fromkeys(out))
+
+    @classmethod
+    def role_terms(cls) -> list[str]:
+        """The active profile's role phrases + TARGET_ROLE_KEYWORDS, without work-mode/location words."""
+        terms = cls.role_phrases() + [k for k in cls.TARGET_ROLE_KEYWORDS if k not in cls._WORK_MODE_TERMS]
+        return list(dict.fromkeys(t for t in terms if t))
+
+    @classmethod
+    def search_terms(cls, limit: int = 12) -> list[str]:
+        """Search queries for job boards: the profile's job-title phrases first, then multi-word keywords."""
+        phrases = cls.role_phrases()
+        rest = [t for t in cls.role_terms() if t not in phrases]
+        multi = [t for t in rest if " " in t]
+        single = [t for t in rest if " " not in t]
+        return (phrases + multi + single)[:limit]
+
+    @classmethod
+    def is_devops_track(cls) -> bool:
+        """
+        True when the profile's PRIMARY role (first phrase of YOUR_ROLE) is DevOps/Cloud/Platform.
+        Only then do modules fall back to their built-in DevOps keyword lists. No role at all → True (legacy default).
+        """
+        import re as _re
+        phrases = cls.role_phrases()
+        if not phrases:
+            return not (cls.YOUR_ROLE or "").strip() or cls.YOUR_ROLE.strip() == "Professional" or \
+                bool(_re.search(cls._DEVOPS_TRACK_RE, cls.YOUR_ROLE.lower()))
+        return bool(_re.search(cls._DEVOPS_TRACK_RE, phrases[0]))
+
+    # ── AI provider chain ───────────────────────────────────────
+    ALL_AI_PROVIDERS = ("bedrock", "gemini", "claude", "openai", "grok", "ollama", "assisted")
+    _DEFAULT_ON = {"bedrock", "gemini", "grok", "ollama"}
+    _AUTO_EXTRAS = ("grok", "ollama")      # added behind primary/fallback automatically (as before)
+    EXPLICIT_AI_SWITCHES: set[str] = set()
+    _PROVIDER_ALIASES = {"chatgpt": "openai", "gpt": "openai", "anthropic": "claude", "groq": "grok", "xai": "grok",
+                         "manual": "assisted", "browser": "assisted"}
+
+    @classmethod
+    def _parse_provider_list(cls, raw: str) -> list[str]:
+        names = [cls._PROVIDER_ALIASES.get(x.strip().lower(), x.strip().lower()) for x in (raw or "").split(",")]
+        return list(dict.fromkeys(n for n in names if n in cls.ALL_AI_PROVIDERS))
+
+    @classmethod
+    def provider_configured(cls, name: str) -> bool:
+        """Has what it needs to be called (key / URL)."""
+        return {
+            "bedrock": bool(cls.AWS_BEARER_TOKEN_BEDROCK),
+            "gemini": bool(cls.GEMINI_API_KEY),
+            "grok": bool(cls.GROK_API_KEY),
+            "openai": bool(cls.OPENAI_API_KEY),
+            "claude": cls.claude_credentials_available(),
+            "ollama": bool(cls.OLLAMA_BASE_URL),
+            "assisted": cls.assisted_available(),
+        }.get(name, False)
+
+    @classmethod
+    def assisted_available(cls) -> bool:
+        """Assisted mode needs a person at the keyboard: never in Docker/cron/CI or without a terminal."""
+        if cls.is_non_interactive():
+            return False
+        return _stdin_is_tty()
+
+    @classmethod
+    def claude_credentials_available(cls) -> bool:
+        """ANTHROPIC_API_KEY in config, or credentials the SDK finds itself (env token / `ant auth login` profile)."""
+        if cls.ANTHROPIC_API_KEY or os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN"):
+            return True
+        return os.path.isdir(os.path.join(os.path.expanduser("~"), ".config", "anthropic"))
+
+    @classmethod
+    def ai_provider_chain(cls) -> list[str]:
+        """
+        Ordered providers to try for every AI call (first success wins, then templates).
+          · AI_PROVIDERS / --ai set  → exactly that list, in that order (listing one enables it)
+          · otherwise                → AI_PROVIDER, AI_FALLBACK_PROVIDER, then providers switched on with
+                                       ENABLE_<NAME>=true, then Grok and Ollama (as before); ENABLE_<NAME>=false
+                                       removes any of them
+        Providers without their key/URL are skipped.
+        """
+        if cls.AI_PROVIDERS:
+            order = list(cls.AI_PROVIDERS)
+        else:
+            # Same chain as before this feature: primary, fallback, then Grok and Ollama as automatic extras.
+            # Any other provider (Claude, ChatGPT, or an extra Bedrock/Gemini) joins only if its ENABLE_<NAME>
+            # switch is written in your settings — so existing setups run exactly as they did.
+            extras = [p for p in cls.ALL_AI_PROVIDERS
+                      if p in cls._AUTO_EXTRAS or p in getattr(cls, "EXPLICIT_AI_SWITCHES", set())]
+            order = [cls.AI_PROVIDER, cls.AI_FALLBACK_PROVIDER, *extras]
+            order = [p for p in order if cls.ENABLED_AI_PROVIDERS.get(p, False)]
+        order = [p for p in dict.fromkeys(order) if p in cls.ALL_AI_PROVIDERS]
+        return [p for p in order if cls.provider_configured(p)]
+
+    @classmethod
+    def provider_model(cls, name: str) -> str:
+        return {"bedrock": cls.BEDROCK_MODEL_ID, "gemini": cls.GEMINI_MODEL, "grok": cls.GROK_MODEL,
+                "openai": cls.OPENAI_MODEL, "claude": cls.CLAUDE_MODEL, "ollama": cls.OLLAMA_MODEL,
+                "assisted": f"you via {cls.ASSISTED_SITE} in the browser"}.get(name, "")
+
+    @classmethod
+    def ai_chain_label(cls) -> str:
+        """e.g. 'claude (claude-opus-5-5) → gemini (gemini-2.5-flash) → templates' — what AI calls will actually use."""
+        chain = cls.ai_provider_chain()
+        return " → ".join([*(f"{p} ({cls.provider_model(p)})" for p in chain), "templates"])
+
+    @classmethod
+    def display_ai_providers(cls):
+        """AI chain + every provider's switch / key state (keys are never printed)."""
+        chain = cls.ai_provider_chain()
+        how = "AI_PROVIDERS / --ai" if cls.AI_PROVIDERS else "AI_PROVIDER → AI_FALLBACK_PROVIDER → ENABLE_* → grok → ollama"
+        print(f"  AI chain         : {cls.ai_chain_label()}   [{how}]")
+        unknown = cls.unknown_provider_names(cls.setting("AI_PROVIDERS"))
+        if unknown:
+            print(f"  ⚠️  Ignored unknown AI provider name(s): {', '.join(unknown)} "
+                  f"(known: {', '.join(cls.ALL_AI_PROVIDERS)}, chatgpt, anthropic)")
+        key_names = {"bedrock": "AWS_BEARER_TOKEN_BEDROCK", "gemini": "GEMINI_API_KEY", "grok": "GROK_API_KEY",
+                     "openai": "OPENAI_API_KEY", "claude": "ANTHROPIC_API_KEY", "ollama": "OLLAMA_BASE_URL",
+                     "assisted": "an interactive terminal (not NON_INTERACTIVE)"}
+        for name in cls.ALL_AI_PROVIDERS:
+            if name in chain:
+                state = f"✅ used (#{chain.index(name) + 1})"
+            elif cls.AI_PROVIDERS and name not in cls.AI_PROVIDERS:
+                state = "– not in --ai / AI_PROVIDERS"
+            elif not cls.AI_PROVIDERS and not cls.ENABLED_AI_PROVIDERS.get(name, False):
+                state = f"off (ENABLE_{name.upper()}=true to use)"
+            elif not cls.provider_configured(name):
+                state = f"⚠️ {key_names[name]} not set"
+            else:
+                state = f"standby (not primary/fallback — ENABLE_{name.upper()}=true adds it)"
+            print(f"    {name:<8} {state}")
+
+    @classmethod
+    def unknown_provider_names(cls, raw: str) -> list[str]:
+        names = [x.strip().lower() for x in (raw or "").split(",") if x.strip()]
+        return [n for n in names if n not in cls.ALL_AI_PROVIDERS and n not in cls._PROVIDER_ALIASES]
+
     @classmethod
     def setting(cls, key: str, default: str = "") -> str:
         """Read any raw setting (root .env < profile.env < shell env) for the active profile."""
         val = cls._ENV.get(key)
+        return default if val is None or str(val).strip() == "" else str(val).strip()
+
+    @classmethod
+    def profile_setting(cls, key: str, default: str = "") -> str:
+        """
+        A PER-PERSON setting (logins, search keywords, locations…): for a named profile it comes only from
+        that profile.env or the shell — never from the root .env, which belongs to the default person.
+        """
+        if cls.PROFILE_NAME == "default":
+            return cls.setting(key, default)
+        val = _INITIAL_SHELL_ENV.get(key, getattr(cls, "_PROFILE_VALS", {}).get(key))
         return default if val is None or str(val).strip() == "" else str(val).strip()
 
     @classmethod
@@ -398,7 +685,61 @@ class Config:
             "offers_in_hand": cls.OFFERS_IN_HAND,
             "has_pf": cls.HAS_PF,
             "willing_to_relocate": cls.WILLING_TO_RELOCATE,
+            # application-form extras (Wellfound & other ATS forms)
+            "socials": cls.social_links(),
+            "country": cls.candidate_country(),
+            "work_authorized_countries": cls.work_authorized_countries(),
+            "expected_salary": cls.profile_setting("EXPECTED_SALARY") or cls.EXPECTED_CTC,
+            "timezone": cls.profile_setting("YOUR_TIMEZONE")
+                        or ("IST (UTC+5:30)" if cls.candidate_country() == "India" else ""),
         }
+
+    # ── Links & facts for application forms ─────────────────────
+    # platform → profile key. All optional; only the ACTIVE profile's own values are used (never root .env).
+    SOCIAL_LINK_KEYS = {
+        "linkedin": "YOUR_LINKEDIN", "github": "YOUR_GITHUB", "portfolio": "YOUR_PORTFOLIO",
+        "gitlab": "YOUR_GITLAB", "twitter": "YOUR_TWITTER", "leetcode": "YOUR_LEETCODE",
+        "hackerrank": "YOUR_HACKERRANK", "stackoverflow": "YOUR_STACKOVERFLOW", "kaggle": "YOUR_KAGGLE",
+        "blog": "YOUR_BLOG", "dribbble": "YOUR_DRIBBBLE", "behance": "YOUR_BEHANCE", "youtube": "YOUR_YOUTUBE",
+        "resume": "YOUR_RESUME_URL",
+    }
+
+    @classmethod
+    def social_links(cls) -> dict[str, str]:
+        """{platform: url} for every link set in the active profile (+ YOUR_OTHER_LINKS="Name=url, Name2=url")."""
+        links: dict[str, str] = {}
+        for platform, key in cls.SOCIAL_LINK_KEYS.items():
+            val = (getattr(cls, key, "") if key in ("YOUR_LINKEDIN", "YOUR_GITHUB", "YOUR_PORTFOLIO") else "") \
+                or cls.profile_setting(key)
+            if val and val.strip():
+                links[platform] = val.strip()
+        for pair in cls.profile_setting("YOUR_OTHER_LINKS").split(","):
+            name, _, url = pair.partition("=")
+            if name.strip() and url.strip():
+                links[name.strip().lower()] = url.strip()
+        return links
+
+    _INDIA_HINTS = ("india", "delhi", "ncr", "haryana", "mumbai", "bengaluru", "bangalore", "hyderabad", "pune",
+                    "chennai", "kolkata", "noida", "gurgaon", "gurugram", "ahmedabad", "jaipur", "chandigarh")
+
+    @classmethod
+    def candidate_country(cls) -> str:
+        """YOUR_COUNTRY, else inferred (an Indian city/state in the location, or a +91 mobile number)."""
+        explicit = cls.profile_setting("YOUR_COUNTRY")
+        if explicit:
+            return explicit.strip()
+        where = f"{cls.CURRENT_LOCATION} {cls.YOUR_LOCATION}".lower()
+        if any(h in where for h in cls._INDIA_HINTS) or cls.YOUR_MOBILE.replace(" ", "").startswith("+91"):
+            return "India"
+        return ""
+
+    @classmethod
+    def work_authorized_countries(cls) -> list[str]:
+        """WORK_AUTHORIZED_COUNTRIES="India, UAE", else just the candidate's own country."""
+        raw = cls.profile_setting("WORK_AUTHORIZED_COUNTRIES")
+        if raw:
+            return [c.strip() for c in raw.split(",") if c.strip()]
+        return [cls.candidate_country()] if cls.candidate_country() else []
 
     @classmethod
     def missing_screening_fields(cls) -> list[str]:
@@ -438,15 +779,16 @@ class Config:
         Persistent browser profile for LinkedIn. LINKEDIN_CHROME_PROFILE_DIR overrides the base
         (used in Docker so Linux Chromium never writes into the host's Windows Chrome profile).
         """
-        override = os.environ.get("LINKEDIN_CHROME_PROFILE_DIR", "").strip()
+        override = cls.setting("LINKEDIN_CHROME_PROFILE_DIR", os.environ.get("LINKEDIN_CHROME_PROFILE_DIR", "")).strip()
         if override:
             return os.path.join(override, cls.PROFILE_NAME or "default")
         return os.path.join(cls.get_session_dir(), "chrome_profile")
 
-    @staticmethod
-    def is_non_interactive() -> bool:
+    @classmethod
+    def is_non_interactive(cls) -> bool:
         """True in Docker/CI/cron: never wait for a manual browser login or keyboard input."""
-        return os.environ.get("NON_INTERACTIVE", "").strip().lower() in ("1", "true", "yes")
+        raw = os.environ.get("NON_INTERACTIVE") or (getattr(cls, "_ENV", None) or {}).get("NON_INTERACTIVE") or ""
+        return raw.strip().lower() in ("1", "true", "yes")
 
     @classmethod
     def get_linkedin_date_filter(cls) -> str:
@@ -458,13 +800,14 @@ class Config:
     def validate(cls, check_smtp: bool = True, check_resume: bool = True):
         """Validate required configs are set."""
         errors = []
-        if cls.AI_PROVIDER not in ("bedrock", "gemini", "grok", "ollama"):
-            errors.append(f"Unsupported AI_PROVIDER '{cls.AI_PROVIDER}' (expected 'bedrock', 'gemini', 'grok', or 'ollama')")
-        if cls.AI_FALLBACK_PROVIDER not in ("", "none", "bedrock", "gemini", "grok", "ollama"):
-            errors.append(
-                f"Unsupported AI_FALLBACK_PROVIDER '{cls.AI_FALLBACK_PROVIDER}' "
-                "(expected 'bedrock', 'gemini', 'grok', 'ollama', or 'none')"
-            )
+        names = ", ".join(cls.ALL_AI_PROVIDERS)
+        if cls.AI_PROVIDER not in cls.ALL_AI_PROVIDERS:
+            errors.append(f"Unsupported AI_PROVIDER '{cls.AI_PROVIDER}' (expected one of: {names})")
+        if cls.AI_FALLBACK_PROVIDER not in ("", "none", *cls.ALL_AI_PROVIDERS):
+            errors.append(f"Unsupported AI_FALLBACK_PROVIDER '{cls.AI_FALLBACK_PROVIDER}' (expected one of: {names}, none)")
+        raw_chain = cls.setting("AI_PROVIDERS")
+        if raw_chain and not cls.AI_PROVIDERS:
+            errors.append(f"AI_PROVIDERS='{raw_chain}' names no known provider (expected: {names})")
         if check_smtp:
             if not cls.SMTP_EMAIL:
                 errors.append("SMTP_EMAIL is required in profile/env config")
@@ -499,35 +842,7 @@ class Config:
             print("  Role Focus       : ☸️  KUBERNETES ONLY (--kubernetes)")
         print(f"  Scrape Days      : {cls.LINKEDIN_SCRAPE_DAYS}")
         print(f"  Search Queries   : {len(cls.LINKEDIN_HASHTAGS)} configured")
-        print(f"  AI Provider      : {cls.AI_PROVIDER}")
-        if cls.AI_PROVIDER == "bedrock":
-            key_state = "✅ Configured" if cls.AWS_BEARER_TOKEN_BEDROCK else "⚠️ Not set"
-            print(f"  Bedrock Region   : {cls.AWS_BEDROCK_REGION}")
-            print(f"  Bedrock Model    : {cls.BEDROCK_MODEL_ID}")
-            print(f"  Bedrock API Key  : {key_state}")
-        elif cls.AI_PROVIDER == "gemini":
-            g_state = "✅ Configured" if cls.GEMINI_API_KEY else "⚠️ Not set"
-            print(f"  Gemini Model     : {cls.GEMINI_MODEL}")
-            print(f"  Gemini API Key   : {g_state}")
-        elif cls.AI_PROVIDER == "grok":
-            x_state = "✅ Configured" if cls.GROK_API_KEY else "⚠️ Not set"
-            print(f"  Grok Model       : {cls.GROK_MODEL}")
-            print(f"  Grok API Key     : {x_state}")
-        else:
-            print(f"  Ollama Model     : {cls.OLLAMA_MODEL}")
-
-        fallback = cls.AI_FALLBACK_PROVIDER if cls.AI_FALLBACK_PROVIDER not in ("", "none") else "none (templates only)"
-        print(f"  Fallback AI      : {fallback}")
-        if cls.AI_FALLBACK_PROVIDER == "gemini" and cls.AI_PROVIDER != "gemini":
-            g_state = "✅ Configured" if cls.GEMINI_API_KEY else "⚠️ Not set"
-            print(f"  Gemini Model     : {cls.GEMINI_MODEL}")
-            print(f"  Gemini API Key   : {g_state}")
-        elif cls.AI_FALLBACK_PROVIDER == "grok" and cls.AI_PROVIDER != "grok":
-            x_state = "✅ Configured" if cls.GROK_API_KEY else "⚠️ Not set"
-            print(f"  Grok Model       : {cls.GROK_MODEL}")
-            print(f"  Grok API Key     : {x_state}")
-        if cls.GROK_API_KEY and cls.AI_PROVIDER != "grok" and cls.AI_FALLBACK_PROVIDER != "grok":
-            print(f"  Safety Fallback  : Grok ({cls.GROK_MODEL}) active behind Gemini")
+        cls.display_ai_providers()
         print(f"  SMTP Email       : {cls.SMTP_EMAIL}")
         print(f"  MongoDB DB       : {cls.MONGO_DB}")
         print(f"  Session Dir      : {cls.get_session_dir()}")

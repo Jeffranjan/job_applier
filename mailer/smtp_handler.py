@@ -4,6 +4,7 @@ Anti-spam SMTP email sender.
 Proper headers, multipart plain+HTML, rate limiting, human-like send delays.
 """
 
+import re
 import smtplib
 import time
 import random
@@ -230,6 +231,21 @@ class SMTPHandler:
             "permanent_failure": False,
             "error":             None,
         }
+
+        # Header-injection guard: one plain address, single-line subject (applies to every platform)
+        if any(ch in str(to_email or "") + str(subject or "") for ch in ("\r", "\n")) or \
+                not re.fullmatch(r"[^@\s,;<>\"']{1,64}@[^@\s,;<>\"']{1,190}\.[A-Za-z]{2,24}", str(to_email or "").strip()):
+            result["error"] = "Rejected unsafe recipient/subject (possible header injection)"
+            result["permanent_failure"] = True
+            print(f"[Mailer] ⛔ {result['error']}: {str(to_email)[:60]!r}")
+            return result
+
+        # Secret-leak guard: never send a password / API key / token, whatever generated the text
+        from ai.guardrails import contains_secret
+        if contains_secret(f"{subject}\n{body}"):
+            result["error"] = "Rejected: email content contains a secret / credential"
+            print(f"[Mailer] ⛔ {result['error']} — not sent to {str(to_email)[:60]!r}")
+            return result
 
         # Duplicate guard (fail closed: if history can't be checked, don't send)
         norm = (to_email or "").strip().lower()

@@ -50,8 +50,7 @@ from wellfound.database.mongo_handler import WellfoundMongoHandler
 
 # Reuse shared AI + mailer modules
 from ai.llm_handler import (
-    generate_email_body,
-    generate_subject_line,
+    generate_email_content,
     check_llm_status,
 )
 from mailer.smtp_handler import SMTPHandler
@@ -610,8 +609,8 @@ def run_pipeline(args=None):
         post    = rec.get("post_text", "")
 
         print(f"\n[AI Mailer] [{i}/{len(to_send)}] Generating email for: {email}")
-        body    = generate_email_body(post, company)
-        subject = generate_subject_line(post, company)
+        # one AI call for subject + body (same as LinkedIn/Naukri/Remote Radar; one paste in assisted mode)
+        subject, body = generate_email_content(post, company, source="Wellfound")
 
         # ── STEP 7: Send ─────────────────────────────────────────
         result = mailer.send_email(

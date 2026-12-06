@@ -31,7 +31,37 @@ except ModuleNotFoundError:
 # ── Setup path ─────────────────────────────────────────────
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from config import Config
+
+def _apply_ai_flag(argv: list[str]) -> None:
+    """
+    --ai claude,openai  → AI_PROVIDERS for this run (exact ordered chain, applies to every platform).
+    Must run BEFORE `config` is imported: the config snapshots shell overrides at import time.
+    """
+    def _value(flag: str) -> str | None:
+        for i, arg in enumerate(argv):
+            if arg.startswith(flag + "="):
+                return arg.split("=", 1)[1]
+            if arg == flag and i + 1 < len(argv):
+                return argv[i + 1]
+        return None
+
+    site = _value("--assisted-site")
+    if site:
+        os.environ["ASSISTED_SITE"] = site.strip().lower()
+    value = _value("--ai")
+    if value:
+        known = {"bedrock", "gemini", "claude", "openai", "grok", "ollama", "assisted",
+                 "chatgpt", "gpt", "anthropic", "groq", "xai", "manual", "browser"}
+        unknown = [n.strip() for n in value.split(",") if n.strip() and n.strip().lower() not in known]
+        if unknown:
+            print(f"[AI] ⚠️  --ai: ignoring unknown provider(s) {', '.join(unknown)} "
+                  "(use: bedrock, gemini, claude, openai/chatgpt, grok, ollama, assisted)")
+        os.environ["AI_PROVIDERS"] = value
+
+
+_apply_ai_flag(sys.argv[1:])
+
+from config import Config  # noqa: E402
 from database.mongo_handler import MongoHandler
 from scraper.session_manager import get_authenticated_browser
 from scraper.linkedin_scraper import run_scraper
@@ -150,6 +180,28 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--all-companies", action="store_true", help="Company Intel: include YC companies not hiring")
     parser.add_argument("--refresh", action="store_true", help="Company Intel: re-research recently researched companies")
     parser.add_argument("--export-only", action="store_true", help="Company Intel: export all stored companies and exit")
+    parser.add_argument("--ai", type=str, default=None, metavar="PROVIDERS",
+                        help="AI providers for this run, in order, e.g. --ai claude,openai or --ai gemini,claude "
+                             "(bedrock, gemini, claude, openai/chatgpt, grok, ollama, assisted). Overrides ENABLE_* switches. "
+                             "'assisted' = you paste prompts into ChatGPT/Claude/Gemini in your browser (no API key).")
+    parser.add_argument("--rescrape", action="store_true",
+                        help="LinkedIn: search every query again, even ones finished recently "
+                             "(default: skip queries searched within LINKEDIN_QUERY_COOLDOWN_HOURS)")
+    parser.add_argument("--assisted-site", choices=["chatgpt", "claude", "gemini"], default=None,
+                        help="Assisted mode: which chat website to open (default ASSISTED_SITE or chatgpt)")
+    parser.add_argument("--assisted-batch", choices=["export", "import"], default=None,
+                        help="Company Intel --outreach: export a prompt pack for your chat app, or import its answer")
+    parser.add_argument("--answers", type=str, default=None, metavar="FILE",
+                        help="With --assisted-batch import: the saved chat answer (default: read the clipboard)")
+    parser.add_argument("--no-ai", action="store_true", help="Company Intel: skip the AI company & product summary")
+    parser.add_argument("--outreach", action="store_true",
+                        help="Company Intel: AI-draft emails to researched companies for YOUR review "
+                             "(never sent without approval; then --review, then --send)")
+    parser.add_argument("--redraft", action="store_true", help="Company Intel outreach: rewrite saved dry-run drafts")
+    parser.add_argument("--review", action="store_true",
+                        help="Company Intel outreach: approve / edit / reject drafts (nothing is sent without approval)")
+    parser.add_argument("--send", action="store_true",
+                        help="Company Intel outreach: send ONLY the drafts you approved")
     parser.add_argument(
         "--apply-only", "--unapplied", "--backlog-only",
         dest="apply_only",
@@ -235,11 +287,11 @@ def run_pipeline(scrape_only: bool = False):
 
     # ── Check AI Provider Status ───────────────────────────
     if not scrape_only:
-        print(f"\n[Init] Checking AI provider ({Config.AI_PROVIDER})...")
+        print(f"\n[Init] Checking AI providers: {Config.ai_chain_label()}")
         llm_status = check_llm_status()
         if llm_status["running"]:
             print(
-                f"[Init] ✅ {Config.AI_PROVIDER.upper()} ready | "
+                f"[Init] ✅ {str(llm_status.get('provider', Config.AI_PROVIDER)).upper()} ready | "
                 f"Model '{llm_status['configured_model']}' available: {llm_status['model_available']} "
                 f"({llm_status.get('note', '')})"
             )
@@ -266,8 +318,9 @@ def run_pipeline(scrape_only: bool = False):
     db = MongoHandler()
 
     # ── Track totals for summary (initialized here so always defined) ──────
-    all_posts = []
-    email_records = []
+    # Posts are saved, filtered and mined for emails after EACH search query (see process_batch), so an
+    # interrupted run keeps everything already scraped and RAM never holds more than one query's posts.
+    scrape_stats = {"posts": 0, "new_posts": 0, "relevant": 0, "skipped": 0, "emails_found": 0, "new_emails": 0}
     newly_saved_emails: set[str] = set()
 
     if Config.SCRAPE_MODE:
@@ -276,56 +329,61 @@ def run_pipeline(scrape_only: bool = False):
         # ─────────────────────────────────────────────────────────
         print_step(1, "SCRAPE LINKEDIN POSTS")
 
+        print(f"[Filter] Target Keywords: {', '.join(Config.TARGET_ROLE_KEYWORDS[:5])}... | "
+              f"Max Target Exp: <= {Config.MAX_TARGET_EXPERIENCE} years")
+
+        def process_batch(posts: list[dict]) -> None:
+            """STEP 1-3 for one search query: save posts → filter → extract & save emails (right away)."""
+            scrape_stats["posts"] += len(posts)
+            relevant = []
+            for post in posts:
+                if db.save_post(post):
+                    scrape_stats["new_posts"] += 1
+                if is_job_relevant(post.get("post_text", ""))[0]:
+                    relevant.append(post)
+            scrape_stats["relevant"] += len(relevant)
+            scrape_stats["skipped"] += len(posts) - len(relevant)
+            found = extract_emails_from_posts(relevant) if relevant else []
+            scrape_stats["emails_found"] += len(found)
+            new_here = 0
+            for record in found:
+                if db.save_email(record):
+                    new_here += 1
+                    newly_saved_emails.add(record["email"].lower().strip())
+            scrape_stats["new_emails"] += new_here
+            print(f"[Pipeline] 💾 Query saved: {len(posts)} posts ({len(relevant)} relevant) → "
+                  f"{new_here} new emails | run total: {scrape_stats['posts']} posts, {scrape_stats['new_emails']} new emails")
+
+        # Resume after a restart: queries finished within LINKEDIN_QUERY_COOLDOWN_HOURS are not searched again
+        recent = db.recently_searched(Config.LINKEDIN_QUERY_COOLDOWN_HOURS)
+
         playwright, browser, context, page = get_authenticated_browser()
         try:
-            all_posts = run_scraper(page)
+            run_scraper(page, on_batch=process_batch,
+                        skip_query=lambda q: db.query_key(q) in recent,
+                        on_query_done=db.mark_query_done)
+        except KeyboardInterrupt:
+            print(f"\n[Pipeline] ⚠️  Stopped by you — everything from completed queries is already saved "
+                  f"({scrape_stats['posts']} posts, {scrape_stats['new_emails']} new emails).")
+            raise
         finally:
             browser.close()
             playwright.stop()
 
-        if not all_posts:
+        if not scrape_stats["posts"]:
             print("\n[Pipeline] ⚠️  No posts scraped — falling through to MongoDB backlog...")
-
-        # Save posts to MongoDB
-        new_posts = 0
-        for post in all_posts:
-            if db.save_post(post):
-                new_posts += 1
-        if all_posts:
-            print(f"[Pipeline] 💾 Saved {new_posts} new posts to MongoDB ({len(all_posts) - new_posts} duplicates skipped)")
+        else:
+            print(f"[Pipeline] 💾 Saved {scrape_stats['new_posts']} new posts to MongoDB "
+                  f"({scrape_stats['posts'] - scrape_stats['new_posts']} duplicates skipped)")
 
         # ─────────────────────────────────────────────────────────
-        # STEP 2: Filter by Relevancy & Experience Level
+        # STEP 2-3 ran per query above: filter by relevancy & extract emails
         # ─────────────────────────────────────────────────────────
-        print_step(2, "FILTER BY RELEVANCY & EXPERIENCE")
-        print(f"[Filter] Target Keywords: {', '.join(Config.TARGET_ROLE_KEYWORDS[:5])}...")
-        print(f"[Filter] Maximum Target Exp: <= {Config.MAX_TARGET_EXPERIENCE} years")
-
-        relevant_posts = []
-        skipped_count = 0
-        for post in all_posts:
-            text = post.get("post_text", "")
-            is_rel, reason = is_job_relevant(text)
-            if is_rel:
-                relevant_posts.append(post)
-            else:
-                skipped_count += 1
-
-        print(f"[Filter] 🎯 {len(relevant_posts)} relevant posts kept | {skipped_count} skipped")
-
-        # ─────────────────────────────────────────────────────────
-        # STEP 3: Extract Email Addresses
-        # ─────────────────────────────────────────────────────────
-        print_step(3, "EXTRACT EMAIL ADDRESSES")
-
-        if relevant_posts:
-            email_records = extract_emails_from_posts(relevant_posts)
-            new_emails = 0
-            for record in email_records:
-                if db.save_email(record):
-                    new_emails += 1
-                    newly_saved_emails.add(record["email"].lower().strip())
-            print(f"[Pipeline] 💾 {new_emails} new emails saved | {len(email_records) - new_emails} already in DB")
+        print_step(2, "FILTER BY RELEVANCY & EXPERIENCE + EXTRACT EMAILS (done per query)")
+        print(f"[Filter] 🎯 {scrape_stats['relevant']} relevant posts kept | {scrape_stats['skipped']} skipped")
+        if scrape_stats["relevant"]:
+            print(f"[Pipeline] 💾 {scrape_stats['new_emails']} new emails saved | "
+                  f"{scrape_stats['emails_found'] - scrape_stats['new_emails']} already in DB")
         else:
             print("[Pipeline] ℹ️  No relevant posts found in this scrape.")
 
@@ -338,9 +396,9 @@ def run_pipeline(scrape_only: bool = False):
 ║                 SCRAPE-ONLY COMPLETE ✅                  ║
 ╠══════════════════════════════════════════════════════════╣
 ║  Database               : {Config.MONGO_DB:<30}║
-║  Posts Scraped Today    : {len(all_posts):<30}║
-║  Relevant Posts         : {len(relevant_posts):<30}║
-║  Emails Extracted Today : {len(email_records):<30}║
+║  Posts Scraped Today    : {scrape_stats['posts']:<30}║
+║  Relevant Posts         : {scrape_stats['relevant']:<30}║
+║  Emails Extracted Today : {scrape_stats['emails_found']:<30}║
 ║  New Emails Saved       : {len(newly_saved_emails):<30}║
 ╠══════════════════════════════════════════════════════════╣
 ║  Total Posts in DB      : {stats['total_posts_scraped']:<30}║
@@ -440,24 +498,13 @@ def run_pipeline(scrape_only: bool = False):
     # ─────────────────────────────────────────────────────────
     # STEP 6: Generate AI Emails
     # ─────────────────────────────────────────────────────────
-    model_map = {
-        "bedrock": Config.BEDROCK_MODEL_ID,
-        "gemini": Config.GEMINI_MODEL,
-        "grok": Config.GROK_MODEL,
-        "ollama": Config.OLLAMA_MODEL,
-    }
-    active_model = model_map.get(Config.AI_PROVIDER, Config.BEDROCK_MODEL_ID)
-    fb_parts = []
-    if Config.AI_FALLBACK_PROVIDER not in ("", "none", Config.AI_PROVIDER):
-        fb_parts.append(Config.AI_FALLBACK_PROVIDER.upper())
-    if Config.GROK_API_KEY and "GROK" not in fb_parts and Config.AI_PROVIDER != "grok":
-        fb_parts.append("GROK")
-    fb_label = f" | FALLBACK: {' -> '.join(fb_parts)}" if fb_parts else ""
-    print_step(6, f"GENERATE EMAILS WITH {Config.AI_PROVIDER.upper()} ({active_model}){fb_label}")
+    chain = Config.ai_provider_chain()
+    first_ai = chain[0] if chain else "templates"
+    print_step(6, f"GENERATE EMAILS WITH {Config.ai_chain_label()}")
 
     email_queue = []
     for i, record in enumerate(verified_emails, 1):
-        print(f"\n[{Config.AI_PROVIDER.upper()}] [{i}/{len(verified_emails)}] Generating email for: {record['email']}")
+        print(f"\n[{first_ai.upper()}] [{i}/{len(verified_emails)}] Generating email for: {record['email']}")
 
         post_text = record.get("post_text", f"{Config.YOUR_ROLE} job opportunity")
         company = record.get("company", "")
@@ -473,7 +520,7 @@ def run_pipeline(scrape_only: bool = False):
         })
 
         # Local Ollama benefits from brief cooldown; Bedrock pacing is managed in llm_handler
-        if Config.AI_PROVIDER == "ollama" and i < len(verified_emails):
+        if first_ai == "ollama" and i < len(verified_emails):
             time.sleep(2.0)
 
     # ─────────────────────────────────────────────────────────
@@ -540,8 +587,8 @@ def run_pipeline(scrape_only: bool = False):
     stats = db.get_stats()
 
     mode_str = "🟢 FULL PIPELINE" if Config.SCRAPE_MODE else "🟡 EMAIL-ONLY MODE"
-    posts_scraped_display = len(all_posts) if Config.SCRAPE_MODE else "(skipped)"
-    emails_extracted_display = len(email_records) if Config.SCRAPE_MODE else "(skipped)"
+    posts_scraped_display = scrape_stats["posts"] if Config.SCRAPE_MODE else "(skipped)"
+    emails_extracted_display = scrape_stats["emails_found"] if Config.SCRAPE_MODE else "(skipped)"
 
     print(f"""
 ╔══════════════════════════════════════════════════════════╗
@@ -606,8 +653,14 @@ if __name__ == "__main__":
         db = MongoHandler()
         stats = db.get_stats()
         pending = len(db.get_pending_emails())
+        if args.kubernetes:
+            Config.enable_kubernetes_mode()
+        queries = {db.query_key(q) for q in Config.LINKEDIN_HASHTAGS if q.strip()}
+        recent = db.recently_searched(Config.LINKEDIN_QUERY_COOLDOWN_HOURS) & queries
         db.close()
         print(f"\n📊 LINKEDIN STATUS (profile: {Config.PROFILE_NAME} | DB: {Config.MONGO_DB})")
+        print(f"  Queries searched   : {len(recent)}/{len(queries)} in the last {Config.LINKEDIN_QUERY_COOLDOWN_HOURS:g}h"
+              f" (next run searches the other {len(queries) - len(recent)}; --rescrape = all)")
         print(f"  Posts scraped      : {stats['total_posts_scraped']}")
         print(f"  Emails extracted   : {stats['total_emails_extracted']}")
         print(f"  Pending (sendable) : {pending}")
@@ -625,10 +678,17 @@ if __name__ == "__main__":
         sys.exit(0 if ok else 1)
     if args.dry_run:
         Config.DRY_RUN = True
+    if getattr(args, "rescrape", False):
+        Config.LINKEDIN_QUERY_COOLDOWN_HOURS = 0
     if args.kubernetes:
         Config.enable_kubernetes_mode()
     if args.email_only:
         Config.SCRAPE_MODE = False
     elif args.scrape or args.scrape_only:
         Config.SCRAPE_MODE = True
-    run_pipeline(scrape_only=args.scrape_only)
+    try:
+        run_pipeline(scrape_only=args.scrape_only)
+    except KeyboardInterrupt:
+        # completed queries are already saved; a restart resumes with the remaining ones
+        print("\n[Pipeline] ⏹️  Stopped. Run the same command again to continue where you left off.")
+        sys.exit(130)

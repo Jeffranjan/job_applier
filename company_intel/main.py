@@ -55,6 +55,10 @@ CSV_FIELDS = [
     "location", "regions", "founders", "founder_linkedins", "founder_x", "emails", "role_emails",
     "linkedin", "x", "github", "instagram", "crunchbase", "funding_rounds", "valuation", "market_cap_usd",
     "careers_url", "job_boards", "open_jobs", "relevant_jobs", "relevant_job_links",
+    # company & product information
+    "tagline", "industries", "overview", "products", "key_features", "pricing_model", "plans", "price_points",
+    "open_source", "product_page", "pricing_page", "docs_page", "target_customers", "use_cases",
+    "business_model", "tech_keywords", "candidate_fit",
 ]
 
 
@@ -63,6 +67,37 @@ def _yc_locations(yc: dict) -> str:
     if isinstance(locs, list):
         return ", ".join(str(x) for x in locs[:2])
     return ", ".join(x.strip() for x in str(locs or "").split(";")[:2] if x.strip())
+
+
+def _flat_company(p: dict) -> dict:
+    """Company & product columns: AI summary first, falling back to what was extracted from the site."""
+    company = p.get("company") or {}
+    product = p.get("product") or {}
+    ai = p.get("ai_summary") or {}
+    pricing = product.get("pricing") or {}
+    pages = product.get("pages") or {}
+    products = ai.get("products") or product.get("products") or []
+    features = [f for pr in ai.get("products") or [] for f in pr.get("key_features", [])] or product.get("features") or []
+    return {
+        "tagline": company.get("tagline", ""),
+        "industries": ", ".join(ai.get("industries") or company.get("industries") or []),
+        "overview": (ai.get("overview") or company.get("overview") or "")[:500],
+        "products": "; ".join(f"{x.get('name')}: {x.get('description') or ''}".strip(": ") for x in products)[:600],
+        "key_features": "; ".join(features[:10]),
+        "pricing_model": ai.get("pricing_model") or ", ".join(pricing.get("model") or []),
+        "plans": ", ".join(pricing.get("plans") or []),
+        "price_points": ", ".join(pricing.get("price_points") or []),
+        "open_source": "; ".join(f"{r['name']} ({r.get('stars', 0)}★)" for r in product.get("open_source") or []),
+        "product_page": pages.get("product", ""),
+        "pricing_page": pages.get("pricing", ""),
+        "docs_page": pages.get("docs", ""),
+        "target_customers": ai.get("target_customers", ""),
+        "use_cases": "; ".join(ai.get("use_cases") or []),
+        "business_model": ai.get("business_model", ""),
+        "tech_keywords": ", ".join(ai.get("tech_keywords") or []),
+        # written for one profile's role — only shown to that profile
+        "candidate_fit": ai.get("candidate_fit", "") if ai.get("candidate_profile") == Config.PROFILE_NAME else "",
+    }
 
 
 def _flat(p: dict) -> dict:
@@ -94,6 +129,7 @@ def _flat(p: dict) -> dict:
         "job_boards": ", ".join(f"{k}:{v}" for k, v in (p.get("job_boards") or {}).items()),
         "open_jobs": len(p.get("jobs") or []), "relevant_jobs": len(rel),
         "relevant_job_links": " | ".join(f"{j['title']} → {j['url']}" for j in rel[:5]),
+        **_flat_company(p),
     }
 
 
@@ -118,6 +154,9 @@ def _print_profile(i: int, n: int, p: dict) -> None:
     jobs = len(p["relevant_jobs"])
     print(f"[{i:>3}/{n}] {p.get('name') or p['domain']:<28} | founders: {founders[:40]:<40} | "
           f"emails: {emails[:45]:<45} | relevant jobs: {jobs}")
+    what = (p.get("ai_summary") or {}).get("one_liner") or (p.get("company") or {}).get("tagline") or p.get("description")
+    if what:
+        print(f"          ↳ {what[:150]}")
 
 
 def _merge(groups: list[list[dict]]) -> list[dict]:
@@ -206,6 +245,11 @@ def run_pipeline(args=None):
         Config.ONLY_HIRING = False
     if getattr(args, "source", None):
         Config.SOURCE = args.source
+    if getattr(args, "no_ai", False):
+        Config.AI_SUMMARY = False
+    # --review / --send / --assisted-batch only make sense for outreach: never start a research run by accident
+    if getattr(args, "review", False) or getattr(args, "send", False) or getattr(args, "assisted_batch", None):
+        args.outreach = True
 
     try:
         db = CompanyIntelDB(Config.MONGO_URI, Config.MONGO_DB, Config.COLLECTION)
@@ -213,6 +257,21 @@ def run_pipeline(args=None):
         print(f"[Company Intel] ❌ MongoDB not reachable ({e}). Start it with: docker start mongodb")
         sys.exit(1)
 
+    if getattr(args, "outreach", False):
+        from config import Config as BaseConfig
+        from company_intel.outreach import run_outreach
+
+        profiles = list(db.col.find({"email_count": {"$gt": 0}}, {"_id": 0}).sort(
+            [("relevant_job_count", -1), ("email_count", -1)]))
+        print(f"[Outreach] {len(profiles)} researched companies have public emails (profile: {BaseConfig.PROFILE_NAME})")
+        run_outreach(Config, BaseConfig, db.client[Config.MONGO_DB], profiles,
+                     dry_run=bool(getattr(args, "dry_run", False)) or BaseConfig.DRY_RUN,
+                     limit=getattr(args, "limit", None), redraft=bool(getattr(args, "redraft", False)),
+                     export_dir=EXPORT_DIR, batch=getattr(args, "assisted_batch", None),
+                     answers=getattr(args, "answers", None), review=bool(getattr(args, "review", False)),
+                     send=bool(getattr(args, "send", False)))
+        db.close()
+        return
     if getattr(args, "status", False):
         s = db.stats()
         print(f"\n📊 COMPANY INTEL ({Config.MONGO_DB}.{Config.COLLECTION})")
@@ -346,6 +405,19 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--keywords", type=str, default=None, help="YC tag/industry keywords, e.g. devops,infrastructure")
     p.add_argument("--all-companies", action="store_true", help="Include YC companies not currently hiring")
     p.add_argument("--refresh", action="store_true", help="Re-research companies done recently")
+    p.add_argument("--no-ai", action="store_true", help="Skip the AI company & product summary")
+    p.add_argument("--outreach", action="store_true",
+                   help="AI-draft emails to researched companies for YOUR review (never sent without approval); "
+                        "then --review to approve, --send to send the approved ones")
+    p.add_argument("--dry-run", action="store_true", help="With --outreach: draft & save emails, send nothing")
+    p.add_argument("--redraft", action="store_true", help="With --outreach: rewrite drafts saved by an earlier dry run")
+    p.add_argument("--review", action="store_true",
+                   help="With --outreach: approve / edit / reject the drafts waiting for review (sends nothing)")
+    p.add_argument("--send", action="store_true",
+                   help="With --outreach: send ONLY the drafts you approved (with --dry-run: list them)")
+    p.add_argument("--assisted-batch", choices=["export", "import"], default=None,
+                   help="With --outreach: export a prompt pack for ChatGPT/Claude/Gemini, or import its JSON answer")
+    p.add_argument("--answers", type=str, default=None, help="With --assisted-batch import: answer file (default: clipboard)")
     p.add_argument("--status", "--stats", action="store_true", help="Show stored company stats and exit")
     p.add_argument("--export-only", action="store_true", help="Export everything stored to CSV/JSON and exit")
     return p.parse_args(argv)

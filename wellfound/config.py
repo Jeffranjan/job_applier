@@ -6,35 +6,44 @@ Reads from the shared .env at the project root.
 
 import os
 from pathlib import Path
-from dotenv import load_dotenv
+from dotenv import dotenv_values
 
-# Load shared root .env
+# Read the shared root .env WITHOUT copying it into os.environ: os.environ must only ever hold real
+# shell overrides, otherwise the default person's values would override a named profile's.
 _ROOT = Path(__file__).resolve().parent.parent
-load_dotenv(_ROOT / ".env")
+_FILE_ENV = {k: (v or "") for k, v in dotenv_values(_ROOT / ".env").items()} if (_ROOT / ".env").is_file() else {}
+
+
+def _getenv(key: str, default: str = "") -> str:
+    """Shell env > root .env > default (root .env = the default profile's settings)."""
+    if key in os.environ:
+        return os.environ[key]
+    val = _FILE_ENV.get(key)
+    return default if val is None else val
+
 
 def _bool(key: str, default: bool = True) -> bool:
-    return os.getenv(key, str(default)).strip().lower() in ("true", "1", "yes")
+    return _getenv(key, str(default)).strip().lower() in ("true", "1", "yes")
 
 def _int(key: str, default: int = 0) -> int:
     try:
-        return int(os.getenv(key, str(default)))
+        return int(_getenv(key, str(default)))
     except ValueError:
         return default
 
 def _list(key: str, default: str = "") -> list[str]:
-    raw = os.getenv(key, default).strip()
+    raw = _getenv(key, default).strip()
     return [x.strip() for x in raw.split(",") if x.strip()] if raw else []
 
 
 class WellfoundConfig:
     # ── Wellfound Credentials ────────────────────────────────────
-    EMAIL    = os.getenv("WELLFOUND_EMAIL", "")
-    PASSWORD = os.getenv("WELLFOUND_PASSWORD", "")
+    EMAIL    = _getenv("WELLFOUND_EMAIL", "")
+    PASSWORD = _getenv("WELLFOUND_PASSWORD", "")
 
     # ── Job Search Settings ──────────────────────────────────────
     # Role slugs from wellfound.com/role/<slug>
-    ROLE_SLUGS: list[str] = _list(
-        "WELLFOUND_ROLE_SLUGS",
+    DEFAULT_ROLE_SLUGS = (
         "devops-engineer,site-reliability-engineer,cloud-engineer,"
         "infrastructure-engineer,platform-engineer,devsecops-engineer,"
         "systems-engineer,release-engineer,cloud-architect,"
@@ -44,11 +53,12 @@ class WellfoundConfig:
         "ai-infrastructure-engineer,mlops-engineer,llm-engineer,"
         "machine-learning-engineer,applied-ai-engineer,data-engineer"
     )
+    ROLE_SLUGS: list[str] = _list("WELLFOUND_ROLE_SLUGS", DEFAULT_ROLE_SLUGS)
     # Location slug: "worldwide", "remote", or specific country/city e.g. "india"
-    LOCATION_SLUG: str = os.getenv("WELLFOUND_LOCATION", "worldwide")
+    LOCATION_SLUG: str = _getenv("WELLFOUND_LOCATION", "worldwide")
 
     # ── Filters ──────────────────────────────────────────────────
-    MAX_TARGET_EXPERIENCE: float = float(os.getenv("MAX_TARGET_EXPERIENCE", "3"))
+    MAX_TARGET_EXPERIENCE: float = float(_getenv("MAX_TARGET_EXPERIENCE", "3"))
     TARGET_ROLE_KEYWORDS: list[str] = _list(
         "TARGET_ROLE_KEYWORDS",
         "devops,sre,site reliability,cloud engineer,platform engineer,"
@@ -77,49 +87,49 @@ class WellfoundConfig:
     APPLY_NOTE_MAX_WORDS: int = _int("WF_APPLY_NOTE_MAX_WORDS", 80)
 
     # ── Email (for jobs that expose recruiter email in description) ──
-    SMTP_HOST    = os.getenv("SMTP_HOST", "smtp.gmail.com")
+    SMTP_HOST    = _getenv("SMTP_HOST", "smtp.gmail.com")
     SMTP_PORT    = _int("SMTP_PORT", 587)
-    SMTP_EMAIL   = os.getenv("SMTP_EMAIL", "")
-    SMTP_PASSWORD= os.getenv("SMTP_PASSWORD", "")
+    SMTP_EMAIL   = _getenv("SMTP_EMAIL", "")
+    SMTP_PASSWORD= _getenv("SMTP_PASSWORD", "")
 
     # ── Candidate Profile & Identity ─────────────────────────────
     PROFILE_NAME: str = "default"
-    YOUR_NAME      = os.getenv("YOUR_NAME", "Candidate")
-    YOUR_ROLE      = os.getenv("YOUR_ROLE", "AI/ML Engineer")
-    YOUR_SKILLS    = os.getenv("YOUR_SKILLS", "Python, ML, Deep Learning")
-    YOUR_EXPERIENCE= os.getenv("YOUR_EXPERIENCE", "2.5+ years")
-    YOUR_EDUCATION = os.getenv("YOUR_EDUCATION", "")
-    YOUR_LOCATION  = os.getenv("YOUR_LOCATION", "")
-    YOUR_VALUE_PROPOSITION = os.getenv("YOUR_VALUE_PROPOSITION", "")
-    YOUR_MOBILE    = os.getenv("YOUR_MOBILE", "")
-    YOUR_LINKEDIN  = os.getenv("YOUR_LINKEDIN", "")
-    YOUR_GITHUB    = os.getenv("YOUR_GITHUB", "")
-    YOUR_PORTFOLIO = os.getenv("YOUR_PORTFOLIO", "")
-    RESUME_PATH    = os.getenv("RESUME_PATH", "assets/resume.pdf")
+    YOUR_NAME      = _getenv("YOUR_NAME", "Candidate")
+    YOUR_ROLE      = _getenv("YOUR_ROLE", "AI/ML Engineer")
+    YOUR_SKILLS    = _getenv("YOUR_SKILLS", "Python, ML, Deep Learning")
+    YOUR_EXPERIENCE= _getenv("YOUR_EXPERIENCE", "2.5+ years")
+    YOUR_EDUCATION = _getenv("YOUR_EDUCATION", "")
+    YOUR_LOCATION  = _getenv("YOUR_LOCATION", "")
+    YOUR_VALUE_PROPOSITION = _getenv("YOUR_VALUE_PROPOSITION", "")
+    YOUR_MOBILE    = _getenv("YOUR_MOBILE", "")
+    YOUR_LINKEDIN  = _getenv("YOUR_LINKEDIN", "")
+    YOUR_GITHUB    = _getenv("YOUR_GITHUB", "")
+    YOUR_PORTFOLIO = _getenv("YOUR_PORTFOLIO", "")
+    RESUME_PATH    = _getenv("RESUME_PATH", "assets/resume.pdf")
 
     # ── AI Providers (Bedrock / Gemini / Grok / Ollama) ──────────
-    AI_PROVIDER     = os.getenv("AI_PROVIDER", "bedrock").strip().lower()
-    AI_FALLBACK_PROVIDER = os.getenv("AI_FALLBACK_PROVIDER", "gemini").strip().lower()
-    GEMINI_API_KEY  = os.getenv("GEMINI_API_KEY", "")
-    GEMINI_MODEL    = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
-    _raw_grok_key   = (os.getenv("GROK_API_KEY", "") or os.getenv("GROQ_API_KEY", "") or os.getenv("XAI_API_KEY", "")).strip()
+    AI_PROVIDER     = _getenv("AI_PROVIDER", "bedrock").strip().lower()
+    AI_FALLBACK_PROVIDER = _getenv("AI_FALLBACK_PROVIDER", "gemini").strip().lower()
+    GEMINI_API_KEY  = _getenv("GEMINI_API_KEY", "")
+    GEMINI_MODEL    = _getenv("GEMINI_MODEL", "gemini-2.5-flash")
+    _raw_grok_key   = (_getenv("GROK_API_KEY", "") or _getenv("GROQ_API_KEY", "") or _getenv("XAI_API_KEY", "")).strip()
     GROK_API_KEY    = _raw_grok_key
     if _raw_grok_key.startswith("gsk_"):
-        GROK_BASE_URL = os.getenv("GROK_BASE_URL", "https://api.groq.com/openai/v1").rstrip("/")
+        GROK_BASE_URL = _getenv("GROK_BASE_URL", "https://api.groq.com/openai/v1").rstrip("/")
         if "api.x.ai" in GROK_BASE_URL:
             GROK_BASE_URL = "https://api.groq.com/openai/v1"
-        GROK_MODEL    = os.getenv("GROK_MODEL", "openai/gpt-oss-120b").strip()
+        GROK_MODEL    = _getenv("GROK_MODEL", "openai/gpt-oss-120b").strip()
         if GROK_MODEL.startswith("grok-"):
             GROK_MODEL = "openai/gpt-oss-120b"
     else:
-        GROK_MODEL      = os.getenv("GROK_MODEL", "grok-2-latest").strip()
-        GROK_BASE_URL   = os.getenv("GROK_BASE_URL", "https://api.x.ai/v1").rstrip("/")
-    OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
-    OLLAMA_MODEL    = os.getenv("OLLAMA_MODEL", "gemma3:12b")
+        GROK_MODEL      = _getenv("GROK_MODEL", "grok-2-latest").strip()
+        GROK_BASE_URL   = _getenv("GROK_BASE_URL", "https://api.x.ai/v1").rstrip("/")
+    OLLAMA_BASE_URL = _getenv("OLLAMA_BASE_URL", "http://localhost:11434")
+    OLLAMA_MODEL    = _getenv("OLLAMA_MODEL", "gemma3:12b")
 
     # ── MongoDB ──────────────────────────────────────────────────
-    MONGO_URI = os.getenv("MONGO_URI", "mongodb://localhost:27017")
-    MONGO_DB  = os.getenv("MONGO_DB", "linkedin_scraper")  # shared DB
+    MONGO_URI = _getenv("MONGO_URI", "mongodb://localhost:27017")
+    MONGO_DB  = _getenv("MONGO_DB", "linkedin_scraper")  # shared DB
     # Wellfound uses separate collections
     WF_JOBS_COLLECTION    = "wf_scraped_jobs"
     WF_APPLIED_COLLECTION = "wf_applied_jobs"
@@ -142,66 +152,41 @@ class WellfoundConfig:
         if not profile_name or profile_name.strip() in ("", "default"):
             return
         prof_name = profile_name.strip().lower()
-        prof_file = _ROOT / "profiles" / prof_name / "profile.env"
+        import config as _root_config  # one source of truth for where profiles live
+        prof_file = Path(_root_config.PROFILES_DIR) / prof_name / "profile.env"
         if not prof_file.is_file():
             print(f"[Config] ⚠️  Profile '{profile_name}' not found at {prof_file}")
             return
-        from dotenv import dotenv_values
         vals = dotenv_values(prof_file)
 
         cls.PROFILE_NAME = prof_name
-        if vals.get("YOUR_NAME"):
-            cls.YOUR_NAME = str(vals["YOUR_NAME"]).strip()
-        if vals.get("YOUR_ROLE"):
-            cls.YOUR_ROLE = str(vals["YOUR_ROLE"]).strip()
-        if vals.get("YOUR_SKILLS"):
-            cls.YOUR_SKILLS = str(vals["YOUR_SKILLS"]).strip()
-        if vals.get("YOUR_EXPERIENCE"):
-            cls.YOUR_EXPERIENCE = str(vals["YOUR_EXPERIENCE"]).strip()
-        if vals.get("YOUR_EDUCATION"):
-            cls.YOUR_EDUCATION = str(vals["YOUR_EDUCATION"]).strip()
-        if vals.get("YOUR_LOCATION"):
-            cls.YOUR_LOCATION = str(vals["YOUR_LOCATION"]).strip()
-        if vals.get("YOUR_VALUE_PROPOSITION"):
-            cls.YOUR_VALUE_PROPOSITION = str(vals["YOUR_VALUE_PROPOSITION"]).strip()
-        if vals.get("YOUR_MOBILE"):
-            cls.YOUR_MOBILE = str(vals["YOUR_MOBILE"]).strip()
-        if vals.get("YOUR_LINKEDIN"):
-            cls.YOUR_LINKEDIN = str(vals["YOUR_LINKEDIN"]).strip()
-        if vals.get("YOUR_GITHUB"):
-            cls.YOUR_GITHUB = str(vals["YOUR_GITHUB"]).strip()
-        if vals.get("YOUR_PORTFOLIO"):
-            cls.YOUR_PORTFOLIO = str(vals["YOUR_PORTFOLIO"]).strip()
-        if vals.get("RESUME_PATH"):
-            cls.RESUME_PATH = str(vals["RESUME_PATH"]).strip()
-        if vals.get("SMTP_EMAIL"):
-            cls.SMTP_EMAIL = str(vals["SMTP_EMAIL"]).strip()
-        if vals.get("SMTP_PASSWORD"):
-            cls.SMTP_PASSWORD = str(vals["SMTP_PASSWORD"]).strip()
-        if vals.get("TARGET_ROLE_KEYWORDS"):
-            cls.TARGET_ROLE_KEYWORDS = [x.strip() for x in str(vals["TARGET_ROLE_KEYWORDS"]).split(",") if x.strip()]
-        if vals.get("MAX_TARGET_EXPERIENCE"):
-            try:
-                cls.MAX_TARGET_EXPERIENCE = float(vals["MAX_TARGET_EXPERIENCE"])
-            except ValueError:
-                pass
-
-        # Wellfound-specific overrides
-        if vals.get("WELLFOUND_EMAIL"):
-            cls.EMAIL = str(vals["WELLFOUND_EMAIL"]).strip()
-        if vals.get("WELLFOUND_PASSWORD"):
-            cls.PASSWORD = str(vals["WELLFOUND_PASSWORD"]).strip()
-        if vals.get("WELLFOUND_ROLE_SLUGS"):
-            cls.ROLE_SLUGS = [x.strip() for x in str(vals["WELLFOUND_ROLE_SLUGS"]).split(",") if x.strip()]
-        if vals.get("WF_TITLE_KEYWORDS"):
-            cls.TITLE_KEYWORDS = [x.strip() for x in str(vals["WF_TITLE_KEYWORDS"]).split(",") if x.strip()]
-        excl = vals.get("WF_EXCLUDE_TITLE_KEYWORDS") or vals.get("EXCLUDE_TITLE_KEYWORDS")
-        if excl:
-            cls.EXCLUDE_TITLE_KEYWORDS = [x.strip() for x in str(excl).split(",") if x.strip()]
-        if vals.get("WELLFOUND_LOCATION"):
-            cls.LOCATION_SLUG = str(vals["WELLFOUND_LOCATION"]).strip()
-        if vals.get("MONGO_DB"):
-            cls.MONGO_DB = str(vals["MONGO_DB"]).strip()
+        # Identity, contact details, SMTP login, resume and DB come from the root loader, which never lets a
+        # named profile inherit the default person's root .env values. A profile that omits e.g. YOUR_MOBILE
+        # now gets an empty value — not someone else's number.
+        from config import Config as _Base
+        _Base.load(prof_name)
+        for attr in ("YOUR_NAME", "YOUR_ROLE", "YOUR_SKILLS", "YOUR_EXPERIENCE", "YOUR_EDUCATION", "YOUR_LOCATION",
+                     "YOUR_VALUE_PROPOSITION", "YOUR_MOBILE", "YOUR_LINKEDIN", "YOUR_GITHUB", "YOUR_PORTFOLIO",
+                     "RESUME_PATH", "SMTP_HOST", "SMTP_PORT", "SMTP_EMAIL", "SMTP_PASSWORD", "MONGO_DB",
+                     "TARGET_ROLE_KEYWORDS", "MAX_TARGET_EXPERIENCE"):
+            if hasattr(_Base, attr):
+                setattr(cls, attr, getattr(_Base, attr))
+        ps = _Base.profile_setting
+        cls.EMAIL = ps("WELLFOUND_EMAIL")
+        cls.PASSWORD = ps("WELLFOUND_PASSWORD")
+        cls.LOCATION_SLUG = ps("WELLFOUND_LOCATION", "worldwide")
+        slugs = ps("WELLFOUND_ROLE_SLUGS")
+        if slugs:
+            cls.ROLE_SLUGS = [x.strip() for x in slugs.split(",") if x.strip()]
+        elif not _Base.is_devops_track() and _Base.role_phrases():
+            # no slugs configured → Wellfound role pages from the profile's own titles ("data analyst" → data-analyst)
+            cls.ROLE_SLUGS = [ph.replace(" ", "-") for ph in _Base.role_phrases()]
+        else:
+            # built-in list — never the default person's root .env slugs
+            cls.ROLE_SLUGS = [x.strip() for x in cls.DEFAULT_ROLE_SLUGS.split(",") if x.strip()]
+        cls.TITLE_KEYWORDS = [x.strip() for x in ps("WF_TITLE_KEYWORDS").split(",") if x.strip()]
+        cls.EXCLUDE_TITLE_KEYWORDS = [x.strip() for x in
+                                      (ps("WF_EXCLUDE_TITLE_KEYWORDS") or ps("EXCLUDE_TITLE_KEYWORDS")).split(",") if x.strip()]
         if vals.get("WF_JOBS_COLLECTION"):
             cls.WF_JOBS_COLLECTION = str(vals["WF_JOBS_COLLECTION"]).strip()
         if vals.get("WF_APPLIED_COLLECTION"):

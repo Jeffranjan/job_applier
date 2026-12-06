@@ -3,7 +3,7 @@ database/mongo_handler.py
 Handles all MongoDB operations for the LinkedIn Scraper pipeline
 """
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import hashlib
 from pymongo import MongoClient, ASCENDING, DESCENDING
 from pymongo.errors import DuplicateKeyError, OperationFailure
@@ -12,6 +12,11 @@ import os
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from config import Config
+
+
+def _utcnow() -> datetime:
+    """Naive UTC (same format as every other timestamp in this database), without the deprecated utcnow()."""
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 class MongoHandler:
@@ -25,6 +30,8 @@ class MongoHandler:
         self.emails = self.db[Config.MONGO_EMAILS_COLLECTION]
         self.sent = self.db[Config.MONGO_SENT_COLLECTION]
         self.responses = self.db[Config.MONGO_RESPONSES_COLLECTION]
+        # one record per LinkedIn search query: when it last finished (resume-after-restart / no repeat searches)
+        self.queries = self.db["scrape_query_state"]
 
         self._create_indexes()
         print(f"[MongoDB] ✅ Connected to '{Config.MONGO_DB}'")
@@ -38,6 +45,15 @@ class MongoHandler:
         self.sent.create_index([("sent_at", DESCENDING)])
         # Index on email_responses so the collection is provisioned & fast to query
         self.responses.create_index([("email", ASCENDING), ("received_at", DESCENDING)])
+        # Checkpoints are per PROFILE: two tracks of one person share this DB but filter posts with different role
+        # keywords, so one track's finished search must not make the other track skip it.
+        try:
+            old = self.queries.index_information().get("query_key_1")
+            if old and old.get("unique"):
+                self.queries.drop_index("query_key_1")       # earlier version: unique per query only
+        except OperationFailure:
+            pass
+        self.queries.create_index([("profile", ASCENDING), ("query_key", ASCENDING)], unique=True)
 
         # Partial unique index on non-empty post_url so posts lacking URLs don't collide on ""
         try:
@@ -189,6 +205,35 @@ class MongoHandler:
         self.responses.insert_one(doc)
         # Also update sent email status
         self.update_email_status(email, "replied")
+
+    # ─── SEARCH-QUERY STATE (resume after restart) ──────────
+    @staticmethod
+    def query_key(query: str) -> str:
+        return " ".join((query or "").lower().split())
+
+    @staticmethod
+    def _query_scope() -> str:
+        """Checkpoints are per profile AND per mode: --k8s filters posts more strictly, so a query finished in one
+        mode must not be skipped in the other (4 of Sidharth's queries appear in both lists)."""
+        return Config.PROFILE_NAME + (":k8s" if getattr(Config, "KUBERNETES_MODE", False) else "")
+
+    def recently_searched(self, hours: float) -> set[str]:
+        """Query keys that FINISHED within the last `hours` (0 or less = none, i.e. search everything)."""
+        if not hours or hours <= 0:
+            return set()
+        since = _utcnow() - timedelta(hours=hours)
+        cursor = self.queries.find({"profile": self._query_scope(), "completed_at": {"$gte": since}}, {"query_key": 1})
+        return {d["query_key"] for d in cursor}
+
+    def mark_query_done(self, query: str, posts_found: int) -> None:
+        """Record a finished search (called only AFTER its posts were saved)."""
+        now = _utcnow()
+        self.queries.update_one(
+            {"profile": self._query_scope(), "query_key": self.query_key(query)},
+            {"$set": {"query": query, "completed_at": now, "last_posts_found": posts_found},
+             "$inc": {"times_searched": 1}, "$setOnInsert": {"first_searched_at": now}},
+            upsert=True,
+        )
 
     # ─── STATS ──────────────────────────────────────────────
     def get_stats(self) -> dict:

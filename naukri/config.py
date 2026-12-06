@@ -105,17 +105,20 @@ class NaukriConfig:
         if kubernetes:
             BaseConfig.enable_kubernetes_mode()
         s = BaseConfig.setting
+        ps = BaseConfig.profile_setting  # per-person keys: never from root .env
 
         cls.PROFILE_NAME = BaseConfig.PROFILE_NAME
-        cls.EMAIL = s("NAUKRI_EMAIL")
-        cls.PASSWORD = s("NAUKRI_PASSWORD")
+        cls.EMAIL = ps("NAUKRI_EMAIL")
+        cls.PASSWORD = ps("NAUKRI_PASSWORD")
 
         cls.KUBERNETES_MODE = kubernetes
         if kubernetes:
-            cls.KEYWORDS = _list(s("NAUKRI_KUBERNETES_KEYWORDS", DEFAULT_K8S_KEYWORDS))
+            cls.KEYWORDS = _list(ps("NAUKRI_KUBERNETES_KEYWORDS", DEFAULT_K8S_KEYWORDS))
         else:
-            cls.KEYWORDS = _list(s("NAUKRI_KEYWORDS", DEFAULT_KEYWORDS))
-        cls.LOCATIONS = _list(s("NAUKRI_LOCATIONS", ""))
+            # NAUKRI_KEYWORDS > DevOps defaults (DevOps profiles) > the active profile's own role phrases
+            fallback = DEFAULT_KEYWORDS if BaseConfig.is_devops_track() else ",".join(BaseConfig.search_terms(10))
+            cls.KEYWORDS = _list(ps("NAUKRI_KEYWORDS", fallback or DEFAULT_KEYWORDS))
+        cls.LOCATIONS = _list(ps("NAUKRI_LOCATIONS", ""))
         cls.FRESHNESS_DAYS = _int(s("NAUKRI_FRESHNESS_DAYS", "15"), 15)
         cls.MAX_TARGET_EXPERIENCE = float(
             s("NAUKRI_MAX_TARGET_EXPERIENCE", str(BaseConfig.MAX_TARGET_EXPERIENCE))
@@ -180,7 +183,7 @@ class NaukriConfig:
         print(f"  Target Max Exp   : <= {cls.MAX_TARGET_EXPERIENCE} years")
         print(f"  Browser Mode     : {'Headless' if cls.HEADLESS else 'Visible Chrome (safe from Akamai WAF)'}")
         print(f"  Auto Apply       : {'✅ Yes' if cls.AUTO_APPLY else '❌ No'}")
-        print(f"  AI Provider      : {BaseConfig.AI_PROVIDER} (fallback: {BaseConfig.AI_FALLBACK_PROVIDER})")
+        print(f"  AI chain         : {BaseConfig.ai_chain_label()}")
         print(f"  Candidate        : {c['name']} ({c['role']})")
         print(f"  Total Exp        : {c['exp']} (Relevant: {c['relevant_exp']})")
         print(f"  Current CTC      : {c['current_ctc'] or '⚠️ not set'}")

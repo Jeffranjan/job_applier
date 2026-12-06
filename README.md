@@ -4,6 +4,10 @@
 [![Release](https://github.com/sidharthhhh/job_applier/actions/workflows/release.yml/badge.svg)](https://github.com/sidharthhhh/job_applier/actions/workflows/release.yml)
 ![Python](https://img.shields.io/badge/python-3.12%20%7C%203.13-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
+[![GitHub stars](https://img.shields.io/github/stars/sidharthhhh/job_applier?style=social)](https://github.com/sidharthhhh/job_applier)
+
+> 💙 **Built by job seekers, for job seekers.** Read our story, our vision, and a formal note to organisations: **[👉 Developer Vision](assets/DEVELOPER_VISION.md)**
+> Feedback and ideas: **[swayam1044@gmail.com](mailto:swayam1044@gmail.com?subject=Job%20Applier%20feedback)** · If this helps you, please **⭐ star the repo**!
 
 A multi-platform job search automation suite. It finds jobs that fit your profile, applies, researches the companies, and sends personalised cold emails with your resume. It's built on **Playwright**, **MongoDB** and a **multi-LLM fallback chain** (AWS Bedrock → Google Gemini → Groq/xAI Grok → local Ollama), ships as a hardened **Docker** image, and is tested and released through **GitHub Actions**.
 
@@ -27,12 +31,26 @@ A multi-platform job search automation suite. It finds jobs that fit your profil
 ## 🆕 What's New
 
 **New platforms & features**
+- **LinkedIn runs survive a stop and never repeat a search:**
+  - Posts **and** emails are saved to MongoDB after **every** search query, so stopping mid-run (Ctrl+C or closing the window) loses at most the query in progress.
+  - Finished queries are remembered in MongoDB (`scrape_query_state`), so a restart skips queries searched in the last `LINKEDIN_QUERY_COOLDOWN_HOURS` (default 12) and resumes where it stopped. `--rescrape` searches everything again, and `--status` shows the progress.
+  - Images and videos are skipped while reading search results (`LINKEDIN_BLOCK_MEDIA=true`), which cuts browser RAM and bandwidth on long runs. Login and security pages still load normally. See [Stop anytime & resume](#stop-anytime--resume-no-repeated-searches).
+- **Smarter Wellfound application questions:** every question in the apply form is read with its options and answered from your profile:
+  - **Facts** come from rules: phone, email, salary, notice period, years per skill, relocation.
+  - **Links** come from your profile: LinkedIn, GitHub, portfolio, X/Twitter, LeetCode, Kaggle, blog and more. A link you haven't set is left blank, never faked.
+  - **Work authorization and sponsorship** are answered truthfully for the country named (`WORK_AUTHORIZED_COUNTRIES`).
+  - **Diversity (EEO) questions** get "prefer not to say".
+  - **Everything else** goes to the AI in one request per form, limited to the options offered.
+  - **No more blanket answers:** no "Yes" in text boxes, no ticking every skill, and a yes/no question that can't be decided truthfully is left unanswered instead of guessed.
 - **Naukri automator** (`--naukri`): native 1-click apply that answers screening chatbots and forms from your profile (CTC, notice period, experience per skill, location…), detects Naukri's real daily-limit notice, and keeps one saved login per profile.
 - **Remote Radar** (`--remote-radar`): DevOps/Cloud/SRE jobs from 8 public job boards, keeping only roles open worldwide or to India. Supports `--sources`, `--title`, `--open` and `--k8s`, and writes a separate CSV per run type.
-- **Company Intel** (`--company-intel`): researches companies from YC, Wellfound and the job boards (merged per company) or from your own list, collecting founders with LinkedIn/X/GitHub, public emails, socials, funding mentions and open jobs.
+- **Company Intel** (`--company-intel`): researches companies from YC, Wellfound and the job boards (merged per company) or from your own list, collecting founders with LinkedIn/X/GitHub, public emails, socials, funding mentions, open jobs, plus **company & product information** and **AI outreach** (one personalised email per company to a founder or company inbox, never repeated, 30 s+ gaps): products and features, pricing, open-source projects, and an AI summary of what they build and how you fit.
 - **Kubernetes mode** (`--k8s`) for LinkedIn, Naukri and Remote Radar, with an "immediate joiner" line added to emails only in this mode.
+- **No API key? Assisted mode:** use your ChatGPT / Claude / Gemini account by copy-paste (`--ai assisted`), with one paste for up to 10 outreach emails (`--assisted-batch`). See [No API key? Start here](#-no-api-key-start-here).
+- **Claude & ChatGPT** join Bedrock, Gemini, Grok and Ollama. Switch each provider on or off with `ENABLE_<NAME>`, or pick them per run with `--ai claude,openai`. See [AI Provider Setup](#-ai-provider--fallback-setup).
 - **Multiple tracks per person:** e.g. `sidharth` (DevOps) and `sidharth_fullstack` (backend/Node.js/system design) sharing one history.
-- **Docker + CI/CD:** non-root Playwright image with Xvfb, a Compose stack with authenticated MongoDB, and GitHub Actions for lint, 125 tests, gitleaks, Trivy, a signed GHCR release, and Dependabot.
+- **Docker + CI/CD:** non-root Playwright image with Xvfb, a Compose stack with authenticated MongoDB, and GitHub Actions for lint, 628 tests, gitleaks, Trivy, a signed GHCR release, and Dependabot.
+- **AI guardrails everywhere:** untrusted job/company text can't steer the AI, and unsafe AI output (secrets, placeholders, injected text, stray contact details) never reaches an email or an application form. See [Security](#-security--best-practices).
 - **MIT `LICENSE`** with ownership details.
 
 **Fixes that change behaviour**
@@ -65,7 +83,7 @@ A multi-platform job search automation suite. It finds jobs that fit your profil
                 ┌────────────┴─────────────┐                        │                     │
                 ▼                          ▼                        ▼                     │
        [ Native auto-apply ]   [ Recruiter email: MX check ]   exports/*.csv / *.json     │
-       Wellfound · Naukri      AI writer (Bedrock→Gemini→Grok)                            │
+       Wellfound · Naukri      AI chain (6 AIs + you) + guardrails                        │
                 │              Duplicate guard → SMTP + resume                            │
                 └────────────┬─────────────┘                                              │
                              ▼                                                            │
@@ -80,13 +98,15 @@ A multi-platform job search automation suite. It finds jobs that fit your profil
 ## ✨ Key Highlights
 
 - **Multi-profile:** `profiles/<name>/profile.env` holds a complete candidate: identity, skills, pitch, target roles per platform, screening answers, SMTP and logins. Profiles for the same person can share one database, so applications and emails are never duplicated across them.
-- **Multi-provider AI fallback:** AWS Bedrock → Google Gemini → Groq/xAI Grok → local Ollama. If one is down or out of quota, the next takes over automatically. Emails mention where the job was seen (LinkedIn, Naukri.com, Remotive…).
+- **Multi-provider AI fallback:** AWS Bedrock → Google Gemini → Claude → ChatGPT → Groq/xAI Grok → local Ollama, each switchable with `ENABLE_<NAME>` or chosen per run with `--ai`. If one is down or out of quota, the next takes over automatically. With no API key, **assisted mode** lets you use your ChatGPT, Claude or Gemini account by copy-paste. Emails mention where the job was seen (LinkedIn, Naukri.com, Remotive…).
+- **Resumable LinkedIn scraping:** results are saved after every search query, and finished queries are skipped on restart, so long runs can be stopped at any time without losing data or repeating searches.
+- **Truthful application forms:** Wellfound questions are answered from your profile (links, salary, notice, experience, work authorization) and the AI. Text boxes never get a bare "Yes", and claims you can't back up are never made.
 - **Title-based role filters:** a job counts only if its *title* is one of your roles (e.g. Wellfound `WF_TITLE_KEYWORDS`, Remote Radar `RR_TITLE_KEYWORDS`), with seniority and non-engineering titles excluded when you target ≤3 years.
 - **Kubernetes mode (`--k8s`):** on LinkedIn, Naukri and Remote Radar it switches to Kubernetes searches and a strict Kubernetes-role filter, and adds an "immediate joiner" line to emails. Off unless you pass the flag.
 - **Native auto-apply with status tracking:** `applied`, `external_ats`, `ineligible`, `not_available`, `already_applied`, `failed` (retry with `--retry-failed`). Naukri detects its real daily-limit notice and stops cleanly.
 - **Deliverability:** RFC-compliant multipart emails, spam-word checks, DNS MX verification and human-like send delays. The duplicate guard is enforced inside the mailer and refuses to send if the send history can't be checked.
 - **Company Intel:** builds research profiles from open, official sources only. Emails are only those companies publish; nothing is guessed.
-- **Production-ready:** pinned dependencies, 125 tests, a multi-stage non-root Docker image with Xvfb, a Compose stack with authenticated MongoDB, and SHA-pinned GitHub Actions with gitleaks, Trivy, SBOM, provenance and cosign signing.
+- **Production-ready:** pinned dependencies, 628 tests, a multi-stage non-root Docker image with Xvfb, a Compose stack with authenticated MongoDB, and SHA-pinned GitHub Actions with gitleaks, Trivy, SBOM, provenance and cosign signing.
 
 ---
 
@@ -105,7 +125,8 @@ A multi-platform job search automation suite. It finds jobs that fit your profil
 │   └── <name>/profile.env              # Your profiles (gitignored)
 │
 ├── scraper/  database/         # LinkedIn: post scraper, email extractor, sessions, MongoDB
-├── ai/                         # LLM fallback chain, email writer, relevance & Kubernetes filters
+├── ai/                         # AI chain (llm_handler, claude_provider, assisted_provider + clipboard),
+│                               # guardrails, form_answers (application questions), email writer, relevance filters
 ├── mailer/
 │   ├── smtp_handler.py         # MIME mailer, signature, resume attachment
 │   ├── sent_registry.py        # Global "already emailed" guard (all platforms & profiles)
@@ -116,7 +137,7 @@ A multi-platform job search automation suite. It finds jobs that fit your profil
 ├── remote_radar/               # Remote job boards: feed fetchers, filters, CSV export, outreach
 ├── company_intel/              # Company research: sources, website resolver, extractors, enrichers
 │
-├── tests/                      # 125 hermetic tests (MongoDB-backed ones use a throwaway DB)
+├── tests/                      # 628 hermetic tests (MongoDB-backed ones use a throwaway DB)
 ├── Dockerfile  compose.yaml  docker/entrypoint.sh  .dockerignore
 ├── .github/workflows/          # ci.yml (lint/test/scan/build) · release.yml (GHCR + signing)
 ├── .github/dependabot.yml
@@ -189,6 +210,11 @@ YOUR_SKILLS=Kubernetes, Docker, AWS, Terraform, CI/CD, GitHub Actions, Prometheu
 YOUR_VALUE_PROPOSITION=One or two sentences on what you've built and run
 YOUR_MOBILE=+91 XXXXXXXXXX
 YOUR_LINKEDIN=https://www.linkedin.com/in/profile/
+YOUR_GITHUB=https://github.com/you
+YOUR_PORTFOLIO=https://you.dev
+# optional links typed into application forms that ask for them (blank = left empty, never faked):
+# YOUR_TWITTER, YOUR_GITLAB, YOUR_LEETCODE, YOUR_HACKERRANK, YOUR_STACKOVERFLOW, YOUR_KAGGLE, YOUR_BLOG,
+# YOUR_DRIBBBLE, YOUR_BEHANCE, YOUR_YOUTUBE, YOUR_RESUME_URL, YOUR_OTHER_LINKS="Codeforces=https://…"
 YOUR_NOTICE_PERIOD=Immediate joiner   # added to emails only with --k8s
 RESUME_PATH=assets/resume.pdf
 
@@ -223,31 +249,83 @@ WILLING_TO_RELOCATE=true
 OTHER_SKILL_YEARS=1                  # years claimed for skills NOT in YOUR_SKILLS
 CURRENT_COMPANY=                     # optional; otherwise answered "Available on request"
 CORE_SKILLS=                         # optional extra skills to claim full experience for
+
+# ── Application forms (Wellfound & other ATS) — all optional ──
+WORK_AUTHORIZED_COUNTRIES=India      # "authorized to work in X?" / "need sponsorship?" are answered truthfully
+EXPECTED_SALARY=                     # e.g. USD 25-35k/year for international roles (default: EXPECTED_CTC)
+YOUR_COUNTRY=                        # default: inferred from your location or a +91 number
+YOUR_TIMEZONE=                       # default: IST (UTC+5:30) for India
 ```
 
 Every Naukri screening answer (CTC, notice days, experience per skill, contacts, location) is derived from these fields and `YOUR_*`. Nothing personal is hardcoded in the code. Skills in `YOUR_SKILLS`, words from `YOUR_ROLE` (e.g. DevOps, Cloud, Platform, MLOps) and `CORE_SKILLS` get your full experience years. Other skills get `OTHER_SKILL_YEARS`. Unknown numeric/ID fields (pincode, PAN, dates) are left blank rather than guessed. Optional `screening_qa.json` at the project root can override specific questions (`{"keyword_qa_rules": [{"keywords": ["bond"], "answer": "No"}]}`).
 
 **Two tracks, one person:** create one profile per job track and point both at the same `MONGO_DB`. For example, `sidharth` (DevOps/Cloud) and `sidharth_fullstack` (backend/Node.js/system design) each get their own role, skills, pitch and targets. Application history, email cooldowns and the no-repeat guard are shared, so no company or recruiter is contacted twice. Saved logins (`session/<profile>/cookies.json`, `naukri_cookies_<profile>.json`) can be copied between them.
 
+**Adding a new person:** copy `profiles/_template`, fill in `YOUR_ROLE`, `TARGET_ROLE_KEYWORDS`, the identity fields and logins. The rules that keep people apart:
+
+| Rule | What it means |
+|---|---|
+| **The root `.env` belongs to the default person only** | A named profile never inherits identity, contact details, SMTP/Naukri/Wellfound logins, or search keywords from the root `.env`. If your profile leaves `YOUR_MOBILE` out, it stays empty; it never becomes someone else's number. Shared infrastructure (MongoDB URI, AI keys) still comes from the root. |
+| **Own database by default** | Without `MONGO_DB`, a profile uses `job_applier_<profile>`, so its send history, applications and outreach are its own. Only point profiles of the **same person** at one database. |
+| **Defaults follow your role** | If a profile doesn't set `NAUKRI_KEYWORDS`, `RR_*`, `CI_*` or `WELLFOUND_ROLE_SLUGS`, they're derived from its own `YOUR_ROLE` and `TARGET_ROLE_KEYWORDS`. For example, "Business & Data Analyst \| Customer Operations & Support Specialist" searches business analyst, data analyst, support specialist, customer support… The built-in DevOps lists are used only when the profile's **primary** role is DevOps/Cloud/Platform. Your own field is never in the exclusion list (e.g. "data analyst" isn't excluded for an analyst). |
+| **Shared company data is re-checked per profile** | Company Intel records can be shared by two tracks of one person. Matching jobs are re-matched with the **sending** profile's keywords, and the AI's "why you fit" line is used only by the profile it was written for. |
+| **AI guardrails use your profile** | Secrets checked are the active profile's; Naukri answers may contain only that profile's own contact details; fallback templates use that profile's role and skills. |
+
 ---
 
 ## 🤖 AI Provider & Fallback Setup
 
-Configure your primary and fallback AI models in `.env` or `profile.env`:
+Six providers are supported: **AWS Bedrock, Gemini, Claude (Anthropic), ChatGPT (OpenAI), Grok/Groq, and Ollama**. Every AI call (emails, Naukri answers, Wellfound notes, Company Intel summaries and outreach) tries them in order; the first answer that passes the guardrails is used, and if none answers, your profile templates are used.
+
+**Switch each provider on or off** in `.env`:
+
+| Provider | Switch | Default | Needs |
+|---|---|---|---|
+| Bedrock | `ENABLE_BEDROCK` | on | `AWS_BEARER_TOKEN_BEDROCK` |
+| Gemini | `ENABLE_GEMINI` | on | `GEMINI_API_KEY` |
+| **Claude** | `ENABLE_CLAUDE` | **off** | `ANTHROPIC_API_KEY` (model `CLAUDE_MODEL`, default `claude-opus-5-5`) |
+| **ChatGPT** | `ENABLE_OPENAI` | **off** | `OPENAI_API_KEY` (model `OPENAI_MODEL`, default `gpt-4.1-mini`) |
+| Grok / Groq | `ENABLE_GROK` | on | `GROK_API_KEY` |
+| Ollama | `ENABLE_OLLAMA` | on | a running Ollama (`OLLAMA_BASE_URL`) |
+
+A provider that's switched on but has no key is skipped. **Order:** `AI_PROVIDER` first, then `AI_FALLBACK_PROVIDER`, then any provider you switched on with `ENABLE_<NAME>=true`, then Grok and Ollama, the same as before. **With no switches set, the order is exactly what it was before Claude/ChatGPT were added.** A test checks this against the old code for 240 setting combinations.
+
+**Pick providers for one run** with `--ai` (exact order; listing a provider turns it on for that run):
+
+```bash
+python main.py --profile sidharth --ai claude,openai                     # LinkedIn: Claude, then ChatGPT
+python main.py --naukri --profile sidharth --ai chatgpt,gemini           # aliases: chatgpt=openai, anthropic=claude
+python main.py --company-intel --outreach --dry-run --ai claude          # Claude only (then templates)
+```
+
+The same can be fixed for every run with `AI_PROVIDERS=claude,openai,gemini` in `.env`. Each run prints the active chain and every provider's on/off and key status (keys are never printed).
+
+**Claude notes:** it uses the official `anthropic` SDK. `CLAUDE_EFFORT` (`low` by default) sets how much it thinks, and `low` keeps short emails fast and cheap. On models that support it, a request declined by Claude's safety checks is retried on a fallback Claude model automatically; if it's still declined, the next provider in the chain is used. **ChatGPT notes:** `gpt-5*` / `o*` reasoning models are handled automatically (no temperature, extra room for reasoning tokens).
 
 ```env
-# Primary Provider: bedrock | gemini | grok | ollama
+# Primary Provider: bedrock | gemini | claude | openai | grok | ollama
 AI_PROVIDER=bedrock
 
 # Automatic Fallback if primary fails or runs out of quota
 AI_FALLBACK_PROVIDER=gemini
+
+# ── On/off switches ───────────────────────────────────────
+ENABLE_CLAUDE=true
+ENABLE_OPENAI=true
+
+# ── Claude & ChatGPT ──────────────────────────────────────
+ANTHROPIC_API_KEY=sk-ant-...
+CLAUDE_MODEL=claude-opus-5-5
+CLAUDE_EFFORT=low
+OPENAI_API_KEY=sk-...
+OPENAI_MODEL=gpt-4.1-mini
 
 # ── Gemini Configuration ──────────────────────────────────
 GEMINI_API_KEY=AIzaSy...
 GEMINI_MODEL=gemini-2.5-flash
 
 # ── Groq / xAI Grok Configuration ────────────────────────
-# Works with GroqCloud (gsk_...) or xAI (xai-...) keys automatically:
+# GroqCloud and xAI both work: the provider is detected from the key itself.
 GROK_API_KEY=gsk_...
 GROK_MODEL=openai/gpt-oss-120b
 
@@ -259,6 +337,53 @@ BEDROCK_MODEL_ID=anthropic.claude-3-5-sonnet-20241022-v2:0
 OLLAMA_BASE_URL=http://localhost:11434
 OLLAMA_MODEL=gemma3:12b
 ```
+
+---
+
+## 🆓 No API key? Start here
+
+You don't need a paid AI API. Pick one:
+
+| Option | Cost | Setup |
+|---|---|---|
+| **Gemini free key** (recommended) | Free (daily limits) | https://aistudio.google.com/apikey → `GEMINI_API_KEY=...` and `AI_PROVIDER=gemini`. Takes 2 minutes, no card needed. |
+| **Groq free key** | Free (rate limits) | https://console.groq.com/keys → `GROK_API_KEY=gsk_...` |
+| **Ollama** (offline) | Free | Install from https://ollama.com, then `ollama pull gemma3:12b` (needs ~8–16 GB RAM) |
+| **Assisted mode** | Your existing ChatGPT / Claude / Gemini account | `--ai assisted` (see below) |
+
+If no AI is available, the run prints these options once and uses your profile templates.
+
+### 🤝 Assisted mode: use your ChatGPT / Claude / Gemini account (copy-paste)
+
+The app builds each prompt from your profile and the job or company research in MongoDB, **copies it to your clipboard and opens the chat site**. **You** paste it, send it and copy the answer. The app reads the answer back, cleans it, checks it with the same guardrails as every other AI provider, and continues.
+
+```bash
+# one email at a time (press Enter after copying each answer)
+python main.py --remote-radar --profile sidharth --ai assisted --dry-run
+python main.py --profile sidharth --ai gemini,assisted                   # LinkedIn: free Gemini API first, you only when it fails
+python main.py --naukri --profile sidharth --ai assisted --assisted-site claude
+
+# Company Intel outreach in batches: ONE paste for up to 10 companies
+python main.py --company-intel --profile sidharth --outreach --assisted-batch export --limit 10
+#   → paste the copied pack into a NEW chat, send, copy the whole JSON answer, then:
+python main.py --company-intel --profile sidharth --outreach --assisted-batch import             # reads the clipboard
+python main.py --company-intel --profile sidharth --outreach --assisted-batch import --answers answer.json
+python main.py --company-intel --profile sidharth --outreach --review      # approve / edit / reject them
+python main.py --company-intel --profile sidharth --outreach --send        # send ONLY the approved ones
+```
+
+While waiting for an answer, you can press **Enter** (read the clipboard), **p** (paste the answer into the terminal and finish with `END`), **s** (skip; the next provider or template is used) or **q** (stop assisted mode for this run).
+
+| Rule | Why |
+|---|---|
+| The app **never** types into, clicks on or reads the chat websites. You do that. | Automating ChatGPT, Claude or Gemini breaks their terms and could get your account banned. |
+| Used only for emails and outreach drafts (`ASSISTED_FOR`), never for Naukri screening answers or Wellfound intro notes | Those happen inside a live apply with a timeout. |
+| Needs a person at the keyboard: switched off in Docker, cron, Task Scheduler and other automated runs | Nobody is there to paste. |
+| Every answer goes through the guardrails, and outreach drafts through `validate_draft` again before sending | Text pasted from a chat is just as untrusted as API output. |
+| Batch import accepts only companies from the exported pack, never already-emailed ones, and only for the profile that exported it (packs expire after 7 days) | A pasted answer can never add or repeat a recipient. |
+| Recipient addresses and your email and phone number are never put in prompts | Privacy: prompts are saved in your chat history. |
+
+Settings (`.env` or `profile.env`): `ENABLE_ASSISTED`, `ASSISTED_SITE=chatgpt|claude|gemini`, `ASSISTED_FOR=email,outreach`, `ASSISTED_INPUT=clipboard|paste|file`, `ASSISTED_AUTO_ACCEPT`, `ASSISTED_MAX_PER_RUN`, `ASSISTED_BATCH_SIZE`, `ASSISTED_OPEN_BROWSER`. Prompt and answer files go to `exports/assisted/` (git-ignored).
 
 ---
 
@@ -339,7 +464,11 @@ python remote_radar/main.py --help
 | LinkedIn — send to saved backlog only (no browser) | `python main.py --profile devops --email-only` |
 | LinkedIn — force scraping even if `SCRAPE_MODE=false` | `python main.py --profile devops --scrape` |
 | LinkedIn — test SMTP login and exit | `python main.py --profile devops --test-smtp` |
-| LinkedIn — DB stats (posts, pending, sent today) and exit | `python main.py --profile devops --status` |
+| LinkedIn — DB stats (queries searched, posts, pending, sent today) and exit | `python main.py --profile devops --status` |
+| LinkedIn — search every query again (ignore "already searched") | `python main.py --profile devops --rescrape` |
+| Any platform — pick the AI for this run | `python main.py --profile devops --ai claude,openai` |
+| Any platform — no API key: copy-paste with your ChatGPT/Claude/Gemini | `python main.py --profile devops --ai assisted --dry-run` |
+| Outreach in batches with your chat app (export ➜ paste ➜ import) | `python main.py --company-intel --profile devops --outreach --assisted-batch export` |
 | **LinkedIn — Kubernetes roles only** ☸️ | `python main.py --profile devops --k8s` |
 | LinkedIn — Kubernetes only, preview | `python main.py --profile devops --k8s --dry-run` |
 | LinkedIn — Kubernetes only, backlog | `python main.py --profile devops --k8s --email-only` |
@@ -359,6 +488,7 @@ python remote_radar/main.py --help
 | Save LinkedIn login session | `python tools/export_cookies.py --profile devops` |
 | Save Wellfound login session | `python wellfound/tools/save_session.py --profile devops` |
 | **Company Intel**: founders, socials, public emails, funding, open jobs of YC infra startups | `python main.py --company-intel --profile devops` |
+| Company Intel AI outreach: draft ➜ review ➜ send approved | `--company-intel --profile devops --outreach`, then `--outreach --review`, then `--outreach --send` |
 | Company Intel for specific companies | `python main.py --company-intel --domain posthog.com --domain supabase.com` |
 | Save Naukri login session | `python naukri/tools/save_session.py --profile devops` |
 
@@ -404,6 +534,24 @@ Checks your SMTP login and exits:
 python main.py --profile devops --test-smtp
 ```
 
+#### Stop anytime & resume (no repeated searches)
+A full run searches every query in `LINKEDIN_SEARCH_QUERIES` (often 50–75 hashtags and phrases), which takes a while. It's safe to stop at any time:
+
+| What | How |
+|---|---|
+| **Saved after every query** | Each query's posts are saved, filtered and mined for emails **immediately** (MongoDB `scraped_posts` + `extracted_emails`). Stopping with Ctrl+C or closing the window loses at most the query in progress. The run prints how much is already saved. |
+| **No repeated searches** | A finished query is recorded **per profile and per mode** (normal / `--k8s`) in `scrape_query_state` (when it finished, posts found, times searched), so two tracks sharing a database (e.g. `sidharth` and `sidharth_fullstack`) each still run their own searches and filters. On restart, queries finished in the last `LINKEDIN_QUERY_COOLDOWN_HOURS` (default **12**) are skipped instantly, so the run resumes where it stopped. Interrupted queries are searched again; queries that found nothing count as done. |
+| **Search everything again** | `--rescrape` for one run, or `LINKEDIN_QUERY_COOLDOWN_HOURS=0` to always search everything. |
+| **See progress** | `--status` shows e.g. `Queries searched: 40/75 in the last 12h`. |
+| **Lower RAM** | While reading search results, images and videos from LinkedIn's media servers aren't downloaded (`LINKEDIN_BLOCK_MEDIA=true`, default). This uses Chrome's own blocklist, so the browser cache keeps working and LinkedIn's data requests are never touched. Post text and emails are unaffected; login and security-check pages still load images. If LinkedIn ever shows extra checks, set it to `false`. |
+
+```powershell
+python main.py --profile devops --scrape-only      # stop it whenever you like…
+python main.py --profile devops --scrape-only      # …and run again: continues with the remaining queries
+python main.py --profile devops --status           # how many queries are done
+python main.py --profile devops --rescrape         # fresh search of every query
+```
+
 #### ☸️ Kubernetes-Only Mode (`--kubernetes` / `--k8s`)
 Targets **only Kubernetes roles**. Everything below is active **only when you pass the flag**. Without it, the normal pipeline runs unchanged.
 
@@ -441,8 +589,11 @@ KUBERNETES_KEYWORDS=kubernetes,k8s,eks,aks,gke,openshift,helm chart,cka,ckad
 | `--email-only` | Skip scraping, send from MongoDB backlog |
 | `--scrape` | Force scraping regardless of `SCRAPE_MODE` |
 | `--test-smtp` | Test SMTP login and exit |
-| `--status`, `--stats` | Show LinkedIn DB stats (posts, pending, sent today, replies) and exit. Never starts a run |
+| `--status`, `--stats` | Show LinkedIn DB stats (queries searched, posts, pending, sent today, replies) and exit. Never starts a run |
+| `--rescrape` | Search every query again, including ones finished within `LINKEDIN_QUERY_COOLDOWN_HOURS` |
 | `--kubernetes`, `--k8s` | Kubernetes roles only (queries, filter, backlog, availability line) |
+| `--ai <list>` | AI providers for this run, in order (`bedrock`, `gemini`, `claude`, `openai`/`chatgpt`, `grok`, `ollama`, `assisted`) |
+| `--assisted-site <site>` | Assisted mode: open `chatgpt`, `claude` or `gemini` |
 | `--wellfound` | Run the Wellfound automator instead (same as `python wellfound/main.py`) |
 | `--naukri` | Run the Naukri automator instead (see section 3) |
 | `--remote-radar`, `--remote` | Run the Global Remote/Contract Radar instead (see section 4) |
@@ -477,6 +628,20 @@ Scraping saves **only** these jobs, including each company's Wellfound slug and 
 WELLFOUND_ROLE_SLUGS=devops-engineer,site-reliability-engineer,cloud-engineer,platform-engineer
 WF_TITLE_KEYWORDS=devops,sre,site reliability,platform engineer,cloud engineer,infrastructure engineer,kubernetes,mlops
 ```
+
+#### How application questions are answered
+Many companies add their own questions to the apply form. Each question is read together with its options, then answered in this order:
+
+| Step | Questions | Answer |
+|---|---|---|
+| 1. **Profile facts** | phone, email, name, location, time zone, salary (current and expected), notice period / start date, years of experience (total or per skill), education, "how did you hear about us" | From your profile. Skills in `YOUR_SKILLS` get your full years; other skills get `OTHER_SKILL_YEARS`. |
+| 2. **Links** | LinkedIn, GitHub, portfolio/website, X/Twitter, GitLab, LeetCode, HackerRank, Stack Overflow, Kaggle, blog, Dribbble, Behance, YouTube, resume link, "any other links" | From your profile (`YOUR_LINKEDIN`, `YOUR_TWITTER`, …). A link you haven't set is **left blank**, never faked. A portfolio question falls back to GitHub, then LinkedIn. |
+| 3. **Yes/No facts** | work authorization, visa sponsorship, relocation, 18+, background check, consent, "worked here before", "N+ years of X" | Decided truthfully. "Authorized to work in the **US**?" → **No** unless the US is in `WORK_AUTHORIZED_COUNTRIES`; "5+ years of Kubernetes?" compares with your real years. |
+| 4. **Diversity (EEO)** | gender, race/ethnicity, veteran, disability, pronouns | "Prefer not to say" when offered, otherwise left blank |
+| 5. **Everything else** | open questions, project descriptions, tool checklists, preferences | The AI writes them in **one request per form**, using your profile and the job description. Option answers must be one of the offered options. Checklists tick **only** skills you have. Long answers are written for that company and checked by the guardrails. The intro note goes only into note / cover-letter / "why us" boxes. |
+| 6. **Fallback** | anything the AI couldn't answer safely | A sensible general answer: never a bare "Yes" in a text box. A yes/no question that can't be decided truthfully is left unanswered rather than guessed. |
+
+Searchable dropdowns (e.g. location pickers) are left to the site's default. `--dry-run` prints every question with its answer and where it came from (`[rule]`, `[ai]`, `[fallback]`, `[missing]`), so you can check real forms before anything is submitted.
 
 #### Scrape Fresh Jobs Only
 ```powershell
@@ -630,9 +795,17 @@ For each company it collects:
 | **Public emails** (careers@, founders@, hello@…) | Only addresses the company publishes itself: website, schema.org, GitHub org. **Nothing is guessed.** Each is tagged role/personal/external with an MX (mail server) check |
 | Company socials | LinkedIn, X, GitHub, Instagram, YouTube, Facebook, Crunchbase, Wellfound links on the site |
 | **Open jobs** (filtered to your roles) | Official public job-board APIs: Greenhouse, Lever, Ashby (found from the careers page, or by trying the company's name) |
+| **Company profile**: tagline, overview, industries, stage, team size, HQ, founded | Homepage meta/Open Graph tags + schema.org + YC dataset |
+| **Products**: names, descriptions, key features | Product/features/platform pages (headings) + schema.org `Product`/`SoftwareApplication` |
+| **Pricing**: free tier, trial, open source, usage-based, plan names, price points, "contact sales" | The pricing page |
+| Product, pricing, docs and customers page links | Discovered on the site |
+| Open-source projects (stars, language) | GitHub public API (the org's most-starred repos) |
+| **Recent updates**: the company's latest blog / changelog posts (last 12 months) | The company's own RSS/Atom feed, found the way browsers find it (the feed its homepage advertises, then a few common locations). robots.txt respected. Turn off with `CI_USE_FEEDS=false` |
+| **Launches & founders in their own words**: Launch HN / Show HN posts and stories about the company | Hacker News official public search API. A Launch HN post is usually the founders introducing themselves and their product ("Hi HN, we're Priya and Rahul…"). Only posts linking to or naming the company's own domain are kept. Turn off with `CI_USE_HN=false` |
+| **AI summary**: one-liner, overview, products + key features, target customers, use cases, business & pricing model, tech keywords, and **how your profile fits** | Your AI chain (Bedrock → Gemini → Grok), told to use **only** the crawled material and leave unknowns empty. Turn off with `--no-ai` |
 | Funding / valuation | Funding the company mentions itself ("raised $20M Series A") + market cap from Wikidata (public companies). *There is no free source for private-startup valuations.* |
 
-Polite by design: obeys `robots.txt`, 1 request/second per site, at most 8 pages per site, identifies itself, and works in parallel across companies. Results are saved to MongoDB (`company_profiles`, one document per domain; website lookups are cached in `company_domain_cache`, and misses are retried after 3 days) and exported to `exports/company_intel_*.csv` (opens in Excel) + `.json`.
+Polite by design: obeys `robots.txt`, 1 request/second per site, at most 8 pages per site, identifies itself, and works in parallel across companies. Results are saved to MongoDB (`company_profiles`, one document per domain; website lookups are cached in `company_domain_cache`, and misses are retried after 3 days) and exported to `exports/company_intel_*.csv` (opens in Excel; includes `tagline`, `overview`, `products`, `key_features`, `pricing_model`, `plans`, `price_points`, `open_source`, `target_customers`, `use_cases`, `tech_keywords`, `candidate_fit`) + `.json` (full detail).
 
 ```powershell
 python main.py --company-intel --profile sidharth                          # 25 hiring YC infra/DevOps startups (remote/India)
@@ -646,13 +819,41 @@ python main.py --company-intel --profile sidharth --all-companies          # inc
 python main.py --company-intel --domain posthog.com --domain supabase.com  # specific companies
 python main.py --company-intel --domains-file companies.txt                # your own list (one domain per line)
 python main.py --company-intel --profile sidharth --refresh                # re-research ones done in the last 14 days
+python main.py --company-intel --profile sidharth --no-ai                  # skip the AI company & product summary
 python main.py --company-intel --status                                    # stored counts
 python main.py --company-intel --export-only                               # export everything stored
 ```
 
-Settings (optional, in your profile env): `CI_SOURCE` (yc/wellfound/boards/all), `CI_BOARDS`, `CI_BOARD_SEARCH_KEYWORDS`, `CI_COMPANY_KEYWORDS`, `CI_REGIONS`, `CI_LIMIT`, `CI_JOB_KEYWORDS`, `CI_MAX_TEAM_SIZE`, `CI_WORKERS`, `CI_MAX_PAGES_PER_SITE`, `CI_REFRESH_DAYS`, `CI_USE_WIKIDATA`, `CI_USE_GITHUB`, `GITHUB_TOKEN` (raises the GitHub API limit from 60 to 5,000 per hour).
+Settings (optional, in your profile env): `CI_SOURCE` (yc/wellfound/boards/all), `CI_BOARDS`, `CI_BOARD_SEARCH_KEYWORDS`, `CI_COMPANY_KEYWORDS`, `CI_REGIONS`, `CI_LIMIT`, `CI_JOB_KEYWORDS`, `CI_MAX_TEAM_SIZE`, `CI_WORKERS`, `CI_MAX_PAGES_PER_SITE`, `CI_REFRESH_DAYS`, `CI_USE_WIKIDATA`, `CI_USE_GITHUB`, `CI_USE_FEEDS`, `CI_USE_HN`, `CI_AI_SUMMARY` (default `true`), and `GITHUB_TOKEN`. **Set a `GITHUB_TOKEN`** (a free personal access token with no scopes is enough): without it GitHub allows only 60 requests per hour, and with 2 per company (org + repos) the open-source/email lookups stop after ~30 companies.
 
-> Use the contacts responsibly: personalised, relevant outreach only. Respect each site's terms and data-protection laws (GDPR/DPDP). Company Intel doesn't send emails itself.
+#### ✉️ AI outreach to founders & companies (`--outreach`)
+Drafts emails to the companies you've researched: **one personalised email per company, never repeated**, written by your AI chain from the company's products, vision, recent updates and founders **and** your profile (role, experience, skills, `YOUR_PROJECTS`).
+
+**Nothing is ever sent without your review.** It works in three steps:
+1. **`--outreach`** drafts and saves (nothing is sent, with or without `--dry-run`).
+2. **`--outreach --review`** shows each draft in full: **a**pprove, **e**dit (opens in your text editor: Notepad on Windows, `$EDITOR` elsewhere; the edited text is re-checked), **r**eject (not drafted again unless `--redraft`), **s**kip, or **q**uit.
+3. **`--outreach --send`** sends **only** approved drafts.
+
+A draft changed after approval, approved more than 14 days ago, or no longer passing the safety checks goes back to the review queue instead of being sent. Drafting skips companies that are waiting for review, approved or rejected, so each run drafts new ones. Your other profile (e.g. `sidharth_fullstack`) never overwrites a draft that is waiting for your review. If `EDITOR` is VS Code, Cursor or Sublime, it is told to wait for you to close the file. Drafts imported from `--assisted-batch` need review too.
+
+```powershell
+python main.py --company-intel --profile sidharth --outreach --limit 5             # 1. AI drafts (nothing is sent)
+python main.py --company-intel --profile sidharth --outreach --review             # 2. approve / edit / reject each draft
+python main.py --company-intel --profile sidharth --outreach --redraft            # rewrite drafts (incl. rejected ones)
+```
+
+| Stage | What happens |
+|---|---|
+| **Pick the recipient** | A **founder's own address** (e.g. `priya@`, `priya.sharma@`, `psharma@`, matched to a known founder) gets a personal "Hi Priya" email. Otherwise the company's hiring inbox (`careers@`, `jobs@`, `hiring@`…), then `founders@`/`ceo@`, then `hello@`/`team@`/`contact@`. **Never**: support, sales, press, security, legal, billing, noreply, or a personal address that isn't a known founder. Only the company's own domain, and only addresses that pass the MX check. |
+| **No duplicates** | One email per company, ever (`company_outreach` collection). A company is skipped if **any** of its addresses was already emailed by any platform or profile. Before sending, each company is **atomically claimed** in MongoDB, so two runs in parallel (e.g. both profiles) can't email the same company. Bounced addresses and recently failed drafts aren't retried, and the mailer's global guard blocks repeats as a last line of defence. |
+| **What the AI is given** | The company's research: what they build (AI summary, or the researched description), vision, products and features, customers, tech, open-source projects, YC batch and stage, founded year, location and space, and the **founders' names and roles** (only from reliable sources, plus the founder being emailed). Your profile: role, experience, skills, highlights, `YOUR_PROJECTS` and how you work with AI (`YOUR_AI_WORKFLOW`). No founder biographies are stored, so none are invented. |
+| **AI draft** | 140–200 words in 4 short paragraphs, sincere and first-person, from someone who wants to join:<br>(1) a specific observation about their product or vision; for a founder, connected to what they set out to build.<br>(2) Your matching skills and projects, plus the open role if it fits your role (no internships or mismatches), and how you use AI tools to work faster and better.<br>(3) **One concrete, modest idea** of how you could help make something better (reliability, delivery speed, automation, developer experience), offered, never as criticism.<br>(4) That you want to contribute, learn and grow with their team, a low-pressure ask, and resume attached.<br>Founder emails ask for a 15-minute chat; company emails ask about a role. The AI may only use facts from the research (never company facts from its own memory), writes in its own words, and never mentions funding or company numbers. |
+| **Safety gates** | Website text, in both the AI summary and the outreach draft, is fenced off as untrusted data and the AI is told to ignore instructions inside it; known injection phrases are removed first. Drafts are rejected for placeholders, links, emails or phone numbers, AI self-talk, exclamation marks, spam words, a missing company name or a wrong greeting. The AI gets **one** corrective redraft; otherwise the company is **skipped, never sent a template**. Funding numbers are never given to the AI. An opt-out line is always added. Greeting names for a `founders@` inbox come only from reliable sources (Wikidata or the site's own data). Saved dry-run drafts are reused **only by the same profile**, for at most 14 days, and are re-checked before sending. |
+| **Sending** (`--send`, approved drafts only) | One at a time, with a **random 35–60 s gap** (never below 30 s), through the shared mailer (SMTP login check, header-injection guard, resume attached, signature). Stops at the daily cap shared by all platforms (`MAX_EMAILS_PER_DAY`). Every draft and send is recorded, so a stopped run resumes where it left off. |
+
+Fill **`YOUR_PROJECTS`** in your profile for much more specific emails, e.g. `K8s autoscaler: cut EKS cost 30% with Karpenter; CI/CD revamp: GitHub Actions + ArgoCD, deploys 10x faster`. Without it, drafts rely on your skills and `YOUR_VALUE_PROPOSITION`. `YOUR_AI_WORKFLOW` describes how you use AI at work (default: coding assistants, LLM APIs and agents to research, build, automate and debug faster, with careful review); set it to `none` to leave it out. Most companies only have a short researched description; re-run research with `--refresh` (with a working AI provider) to give them full AI summaries and richer emails. Settings: `CI_OUTREACH_MAX_PER_RUN`, `CI_OUTREACH_DELAY_MIN/MAX`, `CI_OUTREACH_AI_CONCURRENCY`, `CI_OUTREACH_TARGET` (auto/founder/company), `CI_OUTREACH_REQUIRE_RELEVANT_JOB`, `CI_OUTREACH_RECONTACT_DAYS`.
+
+> Use the contacts responsibly: personalised, relevant outreach only. Respect each site's terms and data-protection laws (GDPR/DPDP). Outreach sends one email per company and includes an opt-out line; honour replies asking you to stop.
 
 ---
 
@@ -676,8 +877,9 @@ docker start mongodb
 .venv\Scripts\activate
 
 # LinkedIn — Kubernetes roles, immediate joiner
+python main.py --profile devops --status            # queries already searched today, pending emails
 python main.py --profile devops --k8s --dry-run     # check previews
-python main.py --profile devops --k8s               # send
+python main.py --profile devops --k8s               # send (stop anytime; re-running resumes)
 
 # Wellfound — applications
 python wellfound/main.py --profile devops --status
@@ -769,7 +971,7 @@ The image is a batch job, so schedule it with your OS:
 
 | Workflow | Trigger | What it does |
 |---|---|---|
-| **CI** (`.github/workflows/ci.yml`) | Push to `feature/**`, `fix/**`, PRs to `main`, manual | 1. **gitleaks** secret scan of the full history<br>2. **ruff** lint + **pytest** (125 tests, with a throwaway MongoDB service for the duplicate-email guard) on Python 3.12 & 3.13<br>3. **hadolint** Dockerfile lint<br>4. Image build (BuildKit + GitHub cache) + smoke tests: CLI starts, runs as non-root, Chromium launches headless & headed, **no secrets/personal files in the image**<br>5. **Trivy** CVE scan, uploaded to GitHub Security. Fails on fixable CRITICAL vulnerabilities. |
+| **CI** (`.github/workflows/ci.yml`) | Push to `feature/**`, `fix/**`, PRs to `main`, manual | 1. **gitleaks** secret scan of the full history<br>2. **ruff** lint + **pytest** (628 tests, with a throwaway MongoDB service for the duplicate-email guard) on Python 3.12 & 3.13<br>3. **hadolint** Dockerfile lint<br>4. Image build (BuildKit + GitHub cache) + smoke tests: CLI starts, runs as non-root, Chromium launches headless & headed, **no secrets/personal files in the image**<br>5. **Trivy** CVE scan, uploaded to GitHub Security. Fails on fixable CRITICAL vulnerabilities. |
 | **Release** (`.github/workflows/release.yml`) | Push to `main`, tags `v*.*.*`, manual | Runs CI as a gate, then builds and pushes to **GHCR** with tags (`latest`, `main`, `sha-xxxx`, semver), attaches **SBOM + SLSA provenance**, and **signs the image with cosign** (keyless, GitHub OIDC). |
 | **Dependabot** (`.github/dependabot.yml`) | Weekly | Grouped update PRs for pip, the Docker base image, Compose images and GitHub Actions |
 
@@ -806,6 +1008,9 @@ pytest
 3. **Apollo Cache Extraction**: Scrapes Wellfound's embedded `__NEXT_DATA__` JSON directly, bypassing CSS obfuscation, infinite scroll locks, and DOM parsing instability.
 4. **Stealth Browser Context**: Automatically removes `navigator.webdriver`, configures realistic viewport dimensions, headers, and persistent cookies.
 5. **Terminal Status State Machine**: Ensures unavailable, external, or restricted jobs are permanently flagged to avoid queue loops.
+6. **Per-query checkpoints (LinkedIn)**: Results are saved after every search query, and finished queries are recorded in `scrape_query_state`. Interrupted runs lose at most one query, and restarts never repeat a recent search.
+7. **Lean browser while scraping**: Images and videos are skipped only while reading search results (`LINKEDIN_BLOCK_MEDIA`), and only one query's posts are held in memory at a time.
+8. **Form-safe answering**: Application forms are read as structured questions and filled by option index, so answers can't land in the wrong field, and leftover markers are cleared before each pass.
 
 ---
 
@@ -815,6 +1020,7 @@ pytest
 - **Safe Outbound Limits**: Default caps (`WF_MAX_APPLIES_PER_DAY=40`, `NAUKRI_MAX_APPLIES_PER_DAY=40`, `MAX_EMAILS_PER_DAY`) prevent account restrictions or spam flagging.
 - **No Repeat Emails**: `mailer/sent_registry.py` checks every platform's and profile's send history (plus a global ledger) before each email. If MongoDB is unreachable, nothing is sent.
 - **Secrets Stay Local**: `.env`, profiles, resumes, cookies and exports are gitignored *and* excluded from the Docker image. CI runs a gitleaks secret scan on every push.
+- **AI Guardrails** (`ai/guardrails.py`, used by every AI feature): job posts, job descriptions, Naukri screening questions and company websites are treated as untrusted. Known prompt-injection phrases are removed, the text is fenced off as data, and the model is told never to follow instructions inside it. Before anything is sent or typed into a form, AI output is checked for secrets (your configured passwords/API keys or key-shaped strings), unfilled placeholders like `[Recruiter Name]`, AI self-talk, echoed injections, unexpected links/emails/phone numbers, and length. Rejected emails and intro notes fall back to your profile template; rejected Naukri answers fall back to your profile facts. The mailer also refuses to send any email that contains a secret.
 - **Polite Research**: Company Intel respects robots.txt, rate-limits per site and only collects contact details companies publish themselves.
 - **Compliance**: Adhere to the Terms of Service of respective platforms and email regulations (CAN-SPAM, GDPR).
 

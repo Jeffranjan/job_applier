@@ -29,9 +29,27 @@ class SessionInterruptedError(Exception):
 # HUMAN BEHAVIOUR HELPERS
 # ─────────────────────────────────────────────────────────────────────────────
 
+# While scraping, a Playwright route handler (image/video skipping) only runs while Python is inside a
+# Playwright call: a plain time.sleep() would freeze every network request of the page — including the
+# feed's "load more posts" requests — until the next browser call. So waits use page.wait_for_timeout(),
+# which keeps the browser's traffic flowing. Outside run_scraper (e.g. login) it is a normal sleep.
+_PUMP_PAGE = None
+
+
+def _sleep(seconds: float) -> None:
+    page = _PUMP_PAGE
+    if page is not None and seconds > 0:
+        try:
+            page.wait_for_timeout(seconds * 1000)
+            return
+        except Exception:
+            pass
+    time.sleep(max(0.0, seconds))
+
+
 def human_pause(min_s: float = 0.5, max_s: float = 2.0):
     """Random pause — simulates human thinking / reading time"""
-    time.sleep(random.uniform(min_s, max_s))
+    _sleep(random.uniform(min_s, max_s))
 
 
 def human_scroll(page: Page, direction: str = "down", intensity: str = "normal"):
@@ -54,7 +72,7 @@ def human_scroll(page: Page, direction: str = "down", intensity: str = "normal")
             scroll_amount = -scroll_amount
 
         page.evaluate(f"window.scrollBy({{ top: {scroll_amount}, behavior: 'smooth' }})")
-        time.sleep(random.uniform(0.08, 0.25))   # micro-pause between each step
+        _sleep(random.uniform(0.08, 0.25))   # micro-pause between each step
 
     # Brief pause after full scroll — human reads content
     human_pause(0.8, 2.0)
@@ -85,7 +103,7 @@ def human_mouse_move(page: Page):
         curve_y = start_y + (target_y - start_y) * t
 
         page.mouse.move(curve_x, curve_y)
-        time.sleep(random.uniform(0.01, 0.04))
+        _sleep(random.uniform(0.01, 0.04))
 
 
 def human_hover_post(page: Page, element):
@@ -505,7 +523,7 @@ def scrape_posts_for_hashtag(page: Page, hashtag_query: str) -> list[dict]:
         print("[Scraper] ⏳ Scrolling down to load more posts...")
         human_scroll(page, direction="down", intensity="normal")
 
-        time.sleep(random.uniform(pause_base * 0.8, pause_base * 1.4))
+        _sleep(random.uniform(pause_base * 0.8, pause_base * 1.4))
 
         if random.random() < 0.25:
             random_idle_behaviour(page)
@@ -516,13 +534,80 @@ def scrape_posts_for_hashtag(page: Page, hashtag_query: str) -> list[dict]:
     return posts_data
 
 
-def run_scraper(page: Page) -> list[dict]:
+_MEDIA_TYPES = {"image", "media"}
+
+# Images & videos are skipped with Chrome's own URL blocklist (DevTools Network.setBlockedURLs), NOT page.route():
+#   · page.route() turns OFF the browser cache → LinkedIn's multi-MB scripts were re-downloaded on every search
+#   · page.route() needs a Python callback per request → requests froze whenever the script slept
+# The blocklist runs inside Chrome: cache stays on, nothing waits for Python.
+# Chrome matches each pattern as a PREFIX (anything may follow — verified: "*.png" also blocks "/x.png.html" and
+# "/api?file=a.png"). So every pattern is pinned to LinkedIn's MEDIA domain (licdn.com); the feed/search API lives
+# on www.linkedin.com and can never match.
+_MEDIA_EXTS = ("jpg", "jpeg", "png", "gif", "webp", "avif", "svg", "mp4", "webm", "m3u8")
+MEDIA_URL_PATTERNS = [
+    "*://media.licdn.com/dms/image/*",       # post images, avatars, company logos (no file extension)
+    "*://media.licdn.com/media/*",
+    "*://media-exp*.licdn.com/*",
+    "*://dms.licdn.com/playlist/*",          # videos
+    *(f"*://*.licdn.com/*.{ext}" for ext in _MEDIA_EXTS),
+]
+
+
+def _block_media(route) -> None:
+    """Resource-type filter (kept for tests/other tools). The scraper itself uses _start_media_block()."""
+    if route.request.resource_type in _MEDIA_TYPES:
+        route.abort()
+    else:
+        route.continue_()
+
+
+def _start_media_block(page, patterns: list[str] | None = None):
+    """Turn on Chrome's media blocklist for this page. Returns a stop() function (raises if unavailable)."""
+    session = page.context.new_cdp_session(page)
+    session.send("Network.enable")
+    session.send("Network.setBlockedURLs", {"urls": list(patterns or MEDIA_URL_PATTERNS)})
+
+    def stop():
+        try:
+            session.send("Network.setBlockedURLs", {"urls": []})
+            session.detach()
+        except Exception:
+            pass
+    return stop
+
+
+def run_scraper(page: Page, on_batch=None, skip_query=None, on_query_done=None) -> list[dict]:
     """
     Master scraper: iterates all unique configured search queries.
-    Returns globally deduplicated list of all posts.
+    on_batch(posts): called after EACH query with that query's new (globally deduplicated) posts, so the
+    caller can save them immediately — then nothing is held in memory and an interrupted run loses at most
+    the query in progress. Without on_batch, returns the full deduplicated list (old behaviour).
+    skip_query(query) -> bool: queries already searched recently are skipped (resume after a restart).
+    on_query_done(query, posts_found): called after a query's posts were handed to on_batch — the checkpoint.
     """
-    all_posts = []
-    all_keys  = set()
+    # Images/videos are only skipped while reading the feed — never during login or security checks
+    # (those are handled before this function, and a checkpoint mid-scrape stops the run).
+    global _PUMP_PAGE
+    _PUMP_PAGE = page
+    stop_media_block = None
+    if getattr(Config, "LINKEDIN_BLOCK_MEDIA", False):
+        try:
+            stop_media_block = _start_media_block(page)
+            print("[Scraper] 🖼️  Images & videos are skipped while scraping (LINKEDIN_BLOCK_MEDIA=true)")
+        except Exception as err:     # non-Chromium browser etc. — never fall back to page.route (kills the cache)
+            print(f"[Scraper] ℹ️  Media skipping not available here ({err}) — continuing normally")
+    try:
+        return _scrape_queries(page, on_batch, skip_query, on_query_done)
+    finally:
+        _PUMP_PAGE = None
+        if stop_media_block:
+            stop_media_block()
+
+
+def _scrape_queries(page: Page, on_batch, skip_query=None, on_query_done=None) -> list[dict]:
+    all_posts: list[dict] = []     # only filled when there is no on_batch (old behaviour)
+    all_keys: set[str] = set()     # dedup keys only (~100 bytes per post) — kept across queries
+    total = 0
 
     # Deduplicate search queries while preserving order
     unique_queries = []
@@ -532,6 +617,17 @@ def run_scraper(page: Page) -> list[dict]:
         if q_norm and q_norm.lower() not in seen_queries:
             seen_queries.add(q_norm.lower())
             unique_queries.append(q_norm)
+
+    # Resume: drop queries already searched recently (no waiting/scrolling for them at all)
+    if skip_query is not None:
+        done_before = [q for q in unique_queries if skip_query(q)]
+        if done_before:
+            unique_queries = [q for q in unique_queries if q not in done_before]
+            print(f"[Scraper] ⏭️  Skipping {len(done_before)} queries already searched recently "
+                  f"({len(unique_queries)} left) — use --rescrape to search them again")
+        if not unique_queries:
+            print("[Scraper] ✅ Every query was searched recently — nothing new to scrape.")
+            return all_posts
 
     for i, hashtag_query in enumerate(unique_queries):
         try:
@@ -548,11 +644,21 @@ def run_scraper(page: Page) -> list[dict]:
                     pass
             break
 
+        fresh = []
         for post in posts:
             key = post.get("post_url") or post["post_text"][:100]
             if key not in all_keys:
                 all_keys.add(key)
-                all_posts.append(post)
+                fresh.append(post)
+        total += len(fresh)
+        if on_batch is not None:
+            if fresh:
+                on_batch(fresh)          # saved now → survives a stop/crash later in the run
+        else:
+            all_posts.extend(fresh)
+        if on_query_done is not None:
+            on_query_done(hashtag_query, len(posts))   # checkpoint only AFTER the posts were saved
+        del posts, fresh
 
         # Human-like gap between different searches
         if i < len(unique_queries) - 1:
@@ -561,7 +667,7 @@ def run_scraper(page: Page) -> list[dict]:
             human_scroll(page, intensity="slow")
             remaining = gap - 2.0
             if remaining > 0:
-                time.sleep(remaining)
+                _sleep(remaining)
 
-    print(f"\n[Scraper] 🎯 Total unique posts: {len(all_posts)}")
+    print(f"\n[Scraper] 🎯 Total unique posts: {total}")
     return all_posts

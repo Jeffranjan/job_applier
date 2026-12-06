@@ -5,3 +5,4 @@ pymongo==4.20.2
 python-dotenv==1.2.4
 requests==2.34.2
 dnspython==2.9.2
+anthropic==2.16.0      # Claude provider (only used when ENABLE_CLAUDE=true or --ai claude)
