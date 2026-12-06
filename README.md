@@ -4,6 +4,10 @@
 [![Release](https://github.com/sidharthhhh/job_applier/actions/workflows/release.yml/badge.svg)](https://github.com/sidharthhhh/job_applier/actions/workflows/release.yml)
 ![Python](https://img.shields.io/badge/python-3.12%20%7C%203.13-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
+[![GitHub stars](https://img.shields.io/github/stars/sidharthhhh/job_applier?style=social)](https://github.com/sidharthhhh/job_applier)
+
+> 💙 **Built by job seekers, for job seekers.** Read our story, our vision, and a formal note to organisations: **[👉 Developer Vision](assets/DEVELOPER_VISION.md)**
+> Feedback and ideas: **[swayam1044@gmail.com](mailto:swayam1044@gmail.com?subject=Job%20Applier%20feedback)** · If this helps you, please **⭐ star the repo**!
 
 A multi-platform job search automation suite. It finds jobs that fit your profile, applies, researches the companies, and sends personalised cold emails with your resume. It's built on **Playwright**, **MongoDB** and a **multi-LLM fallback chain** (AWS Bedrock → Google Gemini → Groq/xAI Grok → local Ollama), ships as a hardened **Docker** image, and is tested and released through **GitHub Actions**.
 
