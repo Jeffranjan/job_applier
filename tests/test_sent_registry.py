@@ -138,3 +138,60 @@ def test_outreach_claim_is_atomic_on_real_mongodb(test_db):
     assert store.claim("beta.io", "run-B") is True
     store.save("gone.io", status="bounced")
     assert store.claim("gone.io", "run-A") is False           # bounced addresses are never retried
+
+
+# ── Do-not-contact list ─────────────────────────────────────
+@pytest.mark.parametrize(("raw", "stored"), [
+    ("Jane@Acme.dev ", "jane@acme.dev"), ("@acme.dev", "acme.dev"), ("https://www.acme.dev/about", "acme.dev"),
+    ("ACME.dev", "acme.dev"), ("not a domain", ""),
+])
+def test_do_not_contact_entries_are_normalized(raw, stored):
+    from engine.mail.sent_registry import normalize_dnc
+
+    assert normalize_dnc(raw) == stored
+
+
+def test_do_not_contact_blocks_addresses_and_whole_domains(test_db):
+    _db, name = test_db
+    reg = _registry(name)
+    assert reg.block("Jane@Acme.dev") == "jane@acme.dev"
+    assert reg.block("https://beta.io/") == "beta.io"
+    assert reg.blocked("jane@acme.dev") == "jane@acme.dev"
+    assert reg.blocked("bob@acme.dev") is None                          # only Jane asked
+    assert reg.blocked("anyone@beta.io") == "beta.io"
+    assert reg.blocked("hr@jobs.beta.io") == "beta.io"                  # subdomains of a blocked domain too
+    assert reg.blocked("x@notbeta.io") is None
+    kept, skipped = reg.filter_unsent([{"email": "anyone@beta.io"}, {"email": "ok@gamma.dev"}])
+    assert [r["email"] for r in kept] == ["ok@gamma.dev"] and skipped == 1
+    assert [d["entry"] for d in reg.blocked_entries()] == ["beta.io", "jane@acme.dev"]
+    with pytest.raises(ValueError):
+        reg.block("nonsense")
+    # another process (e.g. a second profile) sees an entry added after it loaded
+    other = _registry(name)
+    reg.block("carol@delta.dev")
+    assert other.blocked("carol@delta.dev") == "carol@delta.dev"
+    assert reg.unblock("beta.io") is True and reg.unblock("beta.io") is False
+    assert reg.blocked("anyone@beta.io") is None
+    other.close()
+    reg.close()
+
+
+def test_smtp_handler_never_emails_do_not_contact_entries(test_db, monkeypatch):
+    _db, name = test_db
+    setup = _registry(name)
+    setup.block("acme.dev")
+    setup.close()
+    from engine.core.config import Config
+    from engine.mail.smtp_handler import SMTPHandler
+
+    monkeypatch.setattr(Config, "MONGO_URI", MONGO_TEST_URI)
+    monkeypatch.setattr(Config, "MONGO_DB", name)
+    handler = SMTPHandler(source="test")
+
+    def no_network():
+        raise AssertionError("must not connect to SMTP for a do-not-contact address")
+
+    monkeypatch.setattr(handler, "_connect", no_network)
+    result = handler.send_email("Founder@Acme.dev", "subject", "body")
+    assert result["status"] == "skipped_duplicate" and result["blocked"] is True
+    assert "do-not-contact" in result["error"]

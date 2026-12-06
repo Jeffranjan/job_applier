@@ -16,7 +16,7 @@ def test_bounce_reason_is_stored_as_text_not_bytes(monkeypatch):
             raise smtplib.SMTPResponseException(550, b"5.1.1 The email account that you tried to reach does not exist")
 
     handler = SMTPHandler.__new__(SMTPHandler)
-    handler.registry = SimpleNamespace(already_sent=lambda _email: False)
+    handler.registry = SimpleNamespace(already_sent=lambda _email: False, blocked=lambda _email: None)
     handler._sent_this_run, handler._sent_count, handler.email = set(), 0, "me@example.com"
     monkeypatch.setattr(handler, "_build_message", lambda *_a: SimpleNamespace(as_bytes=lambda: b""), raising=False)
     monkeypatch.setattr(handler, "_connect", Server, raising=False)

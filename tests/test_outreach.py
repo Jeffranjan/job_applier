@@ -159,11 +159,16 @@ class FakeStore:
 
 
 class FakeRegistry:
-    def __init__(self, sent):
+    def __init__(self, sent, dnc=()):
         self.sent = {s.lower() for s in sent}
+        self.dnc = set(dnc)
 
     def already_sent(self, e):
         return e.lower() in self.sent
+
+    def blocked(self, e):
+        e = e.lower()
+        return next((x for x in self.dnc if x in (e, e.split("@")[-1])), None)
 
 
 CFG = SimpleNamespace(OUTREACH_REQUIRE_RELEVANT_JOB=False, OUTREACH_RECONTACT_DAYS=0, OUTREACH_TARGET="auto",
@@ -390,7 +395,7 @@ def test_candidate_brief_says_how_they_use_ai():
 def test_prompt_asks_for_analysis_ai_idea_and_genuine_interest(template):
     t = " ".join(template.lower().split())          # ignore line wrapping
     for must in ("founders", "uses ai tools", "one concrete, modest idea", "contribute, learn and grow",
-                 "never invent", "founder backgrounds", "never criticise", "140-200 words", "4 short paragraphs"):
+                 "never invent", "founder backgrounds", "never criticise", "80-150 words", "4 short paragraphs", "never \"re:\""):
         assert must in t, must
 
 

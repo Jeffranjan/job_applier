@@ -249,13 +249,23 @@ def extract_founders(html: str) -> list[dict]:
 # ── Careers pages & ATS (job board) detection ───────────────
 ATS_PATTERNS = {
     "greenhouse": re.compile(r"(?:boards|job-boards)(?:\.eu)?\.greenhouse\.io/(?:embed/job_board\?for=)?([A-Za-z0-9_\-]+)", re.I),
-    "lever": re.compile(r"jobs\.(?:eu\.)?lever\.co/([A-Za-z0-9_\-.]+)", re.I),
+    "lever": re.compile(r"jobs\.lever\.co/([A-Za-z0-9_\-.]+)", re.I),
+    "lever_eu": re.compile(r"jobs\.eu\.lever\.co/([A-Za-z0-9_\-.]+)", re.I),      # separate EU board + API host
     "ashby": re.compile(r"jobs\.ashbyhq\.com/([A-Za-z0-9_\-.%]+)", re.I),
     "workable": re.compile(r"apply\.workable\.com/([A-Za-z0-9_\-]+)", re.I),
     "smartrecruiters": re.compile(r"(?:jobs|careers)\.smartrecruiters\.com/([A-Za-z0-9_\-]+)", re.I),
     "wellfound": re.compile(r"(?:wellfound|angel)\.co/company/([A-Za-z0-9_\-]+)/jobs", re.I),
 }
-_ATS_NOISE = {"embed", "js", "jobs", "job", "api", "v1", "careers", "static", "assets"}
+_ATS_NOISE = {"embed", "js", "jobs", "job", "j", "api", "v1", "careers", "static", "assets"}   # j = Workable job link
+
+
+_HIRING_LINE = re.compile(r"^\s*Hiring:\s*(https://\S+)\s*$", re.I | re.M)
+
+
+def security_txt_hiring(text: str) -> list[str]:
+    """Careers links from a security.txt 'Hiring:' field (RFC 9116). Its 'Contact:' is for security reports only,
+    so it is never read as an outreach address."""
+    return list(dict.fromkeys(m.group(1).rstrip(".,;") for m in _HIRING_LINE.finditer(text or "")))[:3]
 
 
 def detect_ats(html: str) -> dict[str, str]:

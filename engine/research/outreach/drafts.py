@@ -2,6 +2,7 @@
 engine/research/outreach/drafts.py
 Drafting one email and its safety & quality gates: no placeholders, links, emails, phone numbers,
 secrets or prompt-injection echoes; spam check; single-line subject; greeting matches the recipient.
+Every email ends with where its address was found and an easy way to say no.
 """
 
 from __future__ import annotations
@@ -38,6 +39,44 @@ _NAME_STOP = {"the", "a", "an", "inc", "co", "labs", "ai", "io", "hq", "app", "g
 OPT_OUT = "If this isn't relevant, just let me know and I won't follow up."
 
 
+BODY_WORDS = (60, 220)     # the prompt asks for 80-150; this is the accepted range around it
+
+
+_FAKE_REPLY_RE = re.compile(r"^\s*(re|fwd?|aw|wg)\s*:", re.I)
+
+
+_PROVENANCE_RE = re.compile(r"^I found this address on [^.\n]{3,40}\.\s*", re.M)
+
+
+_PAGE_KINDS = (("careers", ("career", "jobs", "join", "hiring", "work-with-us", "open-roles", "positions")),
+               ("contact page", ("contact", "get-in-touch")),
+               ("team page", ("team", "people", "founders", "leadership")),
+               ("about page", ("about", "company", "our-story")),
+               ("press page", ("press", "news")))
+
+
+def provenance_line(found_on: str | None) -> str:
+    """'I found this address on your careers page.' (no URL, so it passes the link check); '' when unknown."""
+    src = (found_on or "").strip().lower()
+    if not src or src == "github":
+        return ""
+    if src == "job listing":
+        where = "your job listing"
+    elif src.startswith("http"):
+        from urllib.parse import urlparse
+        path = urlparse(src).path.lower()
+        kind = next((k for k, hints in _PAGE_KINDS if any(h in path for h in hints)), "website")
+        where = "your careers page" if kind == "careers" else f"your {kind}"
+    else:
+        where = "your website"
+    return f"I found this address on {where}."
+
+
+def strip_footer(body: str) -> str:
+    """The body as written (by the AI or you), without the provenance line and opt-out that finalize_body adds."""
+    return _PROVENANCE_RE.sub("", (body or "").replace(OPT_OUT, "")).strip()
+
+
 def parse_draft(raw: str | None) -> dict | None:
     if not raw:
         return None
@@ -64,9 +103,11 @@ def validate_draft(draft: dict, profile: dict, recipient: dict, spam_check=None)
         problems.append("multi-line subject (header injection risk)")
     if not 5 <= len(subject) <= 110:
         problems.append("subject length")
+    if _FAKE_REPLY_RE.match(subject):
+        problems.append("subject pretends to be a reply or forward")
     words = len(body.split())
-    if not 70 <= words <= 260:
-        problems.append(f"body length ({words} words)")
+    if not BODY_WORDS[0] <= words <= BODY_WORDS[1]:
+        problems.append(f"body length ({words} words; aim for 80-150)")
     if contains_secret(subject + "\n" + body):
         problems.append("contains a secret / credential")
     if _PLACEHOLDER_RE.search(subject + " " + body):
@@ -91,11 +132,11 @@ def validate_draft(draft: dict, profile: dict, recipient: dict, spam_check=None)
     return problems
 
 
-def finalize_body(body: str) -> str:
-    body = re.sub(r"\n{3,}", "\n\n", body.strip())
-    if OPT_OUT.lower() not in body.lower():
-        body += "\n\n" + OPT_OUT
-    return body
+def finalize_body(body: str, found_on: str | None = None) -> str:
+    """Tidy the body and end it with where the address was found plus the opt-out (never added twice)."""
+    body = re.sub(r"\n{3,}", "\n\n", strip_footer(body))
+    footer = " ".join(x for x in (provenance_line(found_on), OPT_OUT) if x)
+    return body + "\n\n" + footer
 
 
 def draft_email(profile: dict, recipient: dict, c, generate=None, spam_check=None, spam_words=None) -> tuple[dict | None, list[str]]:
@@ -119,6 +160,6 @@ def draft_email(profile: dict, recipient: dict, c, generate=None, spam_check=Non
             continue
         problems = validate_draft(draft, profile, recipient, spam_check)
         if not problems:
-            draft["body"] = finalize_body(draft["body"])
+            draft["body"] = finalize_body(draft["body"], recipient.get("found_on"))
             return draft, []
     return None, problems

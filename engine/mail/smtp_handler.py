@@ -259,6 +259,12 @@ class SMTPHandler:
             result["error"] = "Already emailed earlier — skipped (never sent twice)"
             log.info(f"[Mailer] ⏭️  Skipped {to_email} — already emailed earlier")
             return result
+        dnc = self.registry.blocked(norm)
+        if dnc:
+            # Same status as a duplicate, so every platform treats it as done and never retries it
+            result.update(status="skipped_duplicate", blocked=True, error=f"On your do-not-contact list ({dnc}) — skipped")
+            log.info(f"[Mailer] ⛔ Skipped {to_email} — on your do-not-contact list ({dnc})")
+            return result
 
         # Daily limit guard
         if self._sent_count >= Config.MAX_EMAILS_PER_DAY:

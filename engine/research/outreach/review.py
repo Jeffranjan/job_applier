@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from engine.core.log import get_logger
-from engine.research.outreach.drafts import OPT_OUT, finalize_body, validate_draft
+from engine.research.outreach.drafts import finalize_body, strip_footer, validate_draft
 from engine.research.outreach.storage import DRAFT_MAX_AGE_DAYS, OutreachStore, recent
 
 log = get_logger(__name__)
@@ -23,11 +23,12 @@ def draft_hash(subject: str, body: str) -> str:
 
 def _rcpt_from_doc(doc: dict) -> dict:
     return {"email": doc.get("email"), "kind": doc.get("kind") or "company", "reason": doc.get("recipient_reason") or "",
-            "founder": doc.get("founder"), "greeting_name": doc.get("greeting_name") or ""}
+            "founder": doc.get("founder"), "greeting_name": doc.get("greeting_name") or "",
+            "found_on": doc.get("found_on") or ""}
 
 
 def _check_saved(doc: dict, company: dict, spam_check) -> list[str]:
-    body = (doc.get("body") or "").replace(OPT_OUT, "").strip()
+    body = strip_footer(doc.get("body") or "")
     return validate_draft({"subject": doc.get("subject") or "", "body": body}, company, _rcpt_from_doc(doc), spam_check)
 
 
@@ -111,7 +112,7 @@ def review_drafts(store: OutreachStore, companies: dict[str, dict], c, export_di
                     log.info("[Review] Edit cancelled (keep 'Subject: …' as the first line).")
                     continue
                 subj, body = edited
-                body = finalize_body(body.replace(OPT_OUT, "").strip())
+                body = finalize_body(body, doc.get("found_on"))
                 doc.update(subject=subj, body=body)
                 store.save(domain, subject=subj, body=body, edited_by_you=True, edited_at=datetime.now(UTC))
                 stats["edited"] += 1
@@ -160,6 +161,9 @@ def approved_items(store: OutreachStore, companies: dict[str, dict], c, registry
         problems = _check_saved(doc, company, spam_check)
         if problems:
             skip("no longer passes the checks → review again", domain, status="drafted", problems=problems)
+            continue
+        if registry is not None and registry.blocked(doc.get("email") or ""):
+            skip("on your do-not-contact list", domain, status="skipped", problems=["on your do-not-contact list"])
             continue
         if registry is not None and registry.already_sent(doc.get("email") or ""):
             skip("address already emailed elsewhere", domain, status="skipped", problems=["already emailed"])

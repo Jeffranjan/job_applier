@@ -2,9 +2,10 @@
 engine/research/resolver.py
 Find a company's website domain from its NAME (job boards and Wellfound list names, not websites).
 
-Order: 1) apply links that point at the company's own site  2) Clearbit's public autocomplete
-(name → domain, no key)  3) Wikidata label search. Every candidate is verified by checking that the
-homepage actually mentions the company name. Results (including misses) are cached in MongoDB.
+Order: 1) apply links that point at the company's own site  2) Wikidata label search (open data)
+3) web search, when you set up a search key (CI_SEARCH_PROVIDER)  4) Clearbit's public autocomplete
+(name → domain, no key; unofficial, so it is tried last). Candidates from 3) and 4) are verified by checking
+that the homepage actually mentions the company name. Results (including misses) are cached in MongoDB.
 """
 
 from __future__ import annotations
@@ -87,9 +88,11 @@ def _homepage_mentions(client, domain: str, name: str) -> bool:
 
 
 class DomainResolver:
-    def __init__(self, client, cache_collection=None):
+    def __init__(self, client, cache_collection=None, search=None):
+        """search: optional callable(name) -> candidate domains (web search); None = not used."""
         self.client = client
         self.cache = cache_collection
+        self.search = search
         if self.cache is not None:
             self.cache.create_index("key", unique=True)
 
@@ -115,7 +118,7 @@ class DomainResolver:
                                                           "resolved_at": datetime.now(UTC)}}, upsert=True)
 
     def resolve(self, name: str, links: list[str] | None = None) -> tuple[str | None, str]:
-        """Returns (domain or None, method). method ∈ apply-link | clearbit | wikidata | cache | not-found."""
+        """Returns (domain or None, method). method ∈ apply-link | wikidata | web-search | clearbit | cache | not-found."""
         key = norm_name(name)
         if not key:
             return None, "not-found"
@@ -128,22 +131,34 @@ class DomainResolver:
             self._store(key, name, dom, "apply-link")
             return dom, "apply-link"
 
-        for cand in self._clearbit(name):
-            # Single everyday-word names ("everything", "pepper") appear on any homepage, so the
-            # homepage check proves nothing: require the domain itself to be the name (pepper.com).
-            if len(base_name(name).split()) == 1 and not _label_is_name(cand, key):
-                continue
-            if _homepage_mentions(self.client, cand, name):
-                self._store(key, name, cand, "clearbit")
-                return cand, "clearbit"
-
         wiki = self._wikidata(name)
         if wiki:
             self._store(key, name, wiki, "wikidata")
             return wiki, "wikidata"
 
+        for method, finder in (("web-search", self._searched), ("clearbit", self._clearbit)):
+            for cand in finder(name):
+                # Single everyday-word names ("everything", "pepper") appear on any homepage, so the
+                # homepage check proves nothing: require the domain itself to be the name (pepper.com).
+                if len(base_name(name).split()) == 1 and not _label_is_name(cand, key):
+                    continue
+                if _homepage_mentions(self.client, cand, name):
+                    self._store(key, name, cand, method)
+                    return cand, method
+
         self._store(key, name, None, "not-found")
         return None, "not-found"
+
+    def _searched(self, name: str) -> list[str]:
+        """Up to 3 company-looking domains from a web search (no job boards, social sites or link shorteners)."""
+        if self.search is None:
+            return []
+        try:
+            found = self.search(name) or []
+        except Exception:
+            return []
+        out = [normalize_domain(d) for d in found if d]
+        return [d for d in dict.fromkeys(out) if d and _is_company_host(d)][:3]
 
     def _clearbit(self, name: str) -> list[str]:
         """Ranked candidates: exact name → domain label equals name → name starts with it. Verified later."""

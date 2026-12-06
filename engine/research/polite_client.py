@@ -17,6 +17,8 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 MAX_BYTES = 2_000_000  # never download more than ~2 MB per page
+# Hosts that ask for a slower pace than the default (seconds between requests)
+HOST_DELAYS = {"apply.workable.com": 5.0}
 
 
 class PoliteClient:
@@ -67,8 +69,9 @@ class PoliteClient:
 
     def _throttle(self, host: str) -> None:
         with self._lock:
-            wait = self._last_hit.get(host, 0) + self.delay - time.monotonic()
-            self._last_hit[host] = max(time.monotonic(), self._last_hit.get(host, 0) + self.delay)
+            delay = max(self.delay, HOST_DELAYS.get(host, 0.0))
+            wait = self._last_hit.get(host, 0) + delay - time.monotonic()
+            self._last_hit[host] = max(time.monotonic(), self._last_hit.get(host, 0) + delay)
         if wait > 0:
             time.sleep(wait)
 
@@ -111,6 +114,33 @@ class PoliteClient:
             text = body.decode("utf-8", errors="replace")
             return text if re.search(r"<(rss|feed|rdf:RDF)\b", text[:2000], re.I) else None
         except (requests.RequestException, OSError):
+            return None
+
+    def get_text(self, url: str, max_bytes: int = 64_000) -> str | None:
+        """Fetch a small plain-text file such as /.well-known/security.txt (robots.txt-checked, size-capped)."""
+        if not self.allowed(url):
+            return None
+        self._throttle(urlparse(url).netloc)
+        try:
+            r = self.session.get(url, timeout=self.timeout, stream=True, allow_redirects=True)
+            if r.status_code != 200 or "text/plain" not in r.headers.get("content-type", "").lower():
+                r.close()
+                return None
+            body = r.raw.read(max_bytes, decode_content=True)
+            r.close()
+            return body.decode("utf-8", errors="replace")
+        except (requests.RequestException, OSError):
+            return None
+
+    def post_json(self, url: str, payload: dict, headers: dict | None = None):
+        """POST JSON to a public API (web-search providers). Not retried: a POST may cost a paid credit."""
+        self._throttle(urlparse(url).netloc)
+        try:
+            r = self.session.post(url, json=payload, headers=headers, timeout=self.timeout + 15)
+            if r.status_code != 200:
+                return None
+            return r.json()
+        except (requests.RequestException, ValueError):
             return None
 
     def get_json(self, url: str, params: dict | None = None, headers: dict | None = None):

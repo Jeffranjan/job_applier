@@ -15,8 +15,8 @@ from typing import TypeGuard
 
 from engine.core.log import get_logger
 from engine.research.outreach.assisted_batch import export_pack, run_import
-from engine.research.outreach.drafts import OPT_OUT, draft_email, validate_draft
-from engine.research.outreach.recipients import select_recipient
+from engine.research.outreach.drafts import draft_email, strip_footer, validate_draft
+from engine.research.outreach.recipients import select_recipient, still_published
 from engine.research.outreach.review import approved_items, review_drafts
 from engine.research.outreach.storage import DRAFT_MAX_AGE_DAYS, OutreachStore, human_delay, recent, sends_today
 
@@ -61,6 +61,8 @@ def plan(profiles: list[dict], store: OutreachStore, registry, cfg, limit: int, 
         rcpt = select_recipient(p, cfg.OUTREACH_TARGET)
         if not rcpt:
             return "no suitable founder/company address", None
+        if registry.blocked(rcpt["email"]):
+            return "on your do-not-contact list", None
         if verify and not verify(rcpt["email"])[0]:
             return "address failed MX/syntax check", None
         return None, rcpt
@@ -102,8 +104,8 @@ def draft_all(pairs, store: OutreachStore, cfg, c, redraft: bool = False, draft_
         if not redraft and _reusable(existing, rcpt, profile_name):
             saved = {"subject": existing["subject"], "body": existing["body"]}
             # Re-check saved drafts: rules may have changed, or the stored text may have been edited
-            body_without_optout = saved["body"].replace(OPT_OUT, "").strip()
-            if not validate_draft({"subject": saved["subject"], "body": body_without_optout}, profile, rcpt, spam_check):
+            if not validate_draft({"subject": saved["subject"], "body": strip_footer(saved["body"])}, profile, rcpt,
+                                  spam_check):
                 return profile, rcpt, saved, [], True
         draft, problems = draft_fn(profile, rcpt, c)
         return profile, rcpt, draft, problems, False
@@ -128,7 +130,7 @@ def draft_all(pairs, store: OutreachStore, cfg, c, redraft: bool = False, draft_
             if not reused:
                 store.save(dom, status="drafted", email=rcpt["email"], kind=rcpt["kind"], recipient_reason=rcpt["reason"],
                            founder=rcpt.get("founder"), greeting_name=rcpt.get("greeting_name") or "",
-                           subject=draft["subject"], body=draft["body"],
+                           found_on=rcpt.get("found_on") or "", subject=draft["subject"], body=draft["body"],
                            company=profile.get("name"), candidate_profile=profile_name,
                            drafted_at=datetime.now(UTC), problems=[])
             with lock:
@@ -158,7 +160,8 @@ def send_all(ready: list[dict], store: OutreachStore, mailer, cfg, db, daily_cap
             log.info(f"[Outreach] ✉️  Sent to {rcpt['email']} ({rcpt['kind']}: {rcpt['reason']}) — {draft['subject']}")
         elif status == "skipped_duplicate":
             stats["duplicate"] += 1
-            store.save(p["domain"], status="skipped", problems=["already emailed (duplicate guard)"])
+            why = "on your do-not-contact list" if res.get("blocked") else "already emailed (duplicate guard)"
+            store.save(p["domain"], status="skipped", problems=[why])
             continue                                   # no delay needed
         else:
             stats["failed"] += 1
@@ -211,8 +214,36 @@ def for_active_profile(profiles: list[dict], cfg) -> list[dict]:
     return out
 
 
+def _page_fetcher(cfg):
+    """get_page of a polite (robots.txt-respecting) client, created only if a page actually needs checking."""
+    client = None
+
+    def fetch(url: str):
+        nonlocal client
+        if client is None:
+            from engine.research.polite_client import PoliteClient
+            client = PoliteClient(cfg.USER_AGENT, cfg.REQUEST_TIMEOUT, cfg.DELAY_PER_REQUEST)
+        return client.get_page(url)
+    return fetch
+
+
+def drop_unpublished(ready: list[dict], store: OutreachStore, fetch_page) -> tuple[list[dict], int]:
+    """Skip approved emails whose address has since been removed from the page it was found on."""
+    kept, dropped = [], 0
+    for it in ready:
+        rcpt = it["recipient"]
+        if still_published(fetch_page, rcpt["email"], rcpt.get("found_on")) is False:
+            dropped += 1
+            store.save(it["profile"]["domain"], status="skipped",
+                       problems=[f"address no longer published on {rcpt.get('found_on')}"])
+            log.info(f"[Outreach] ⏭️  {rcpt['email']}: no longer on {rcpt.get('found_on')} — not sent")
+            continue
+        kept.append(it)
+    return kept, dropped
+
+
 def run_send(cfg, base_config, mongo_db, store: OutreachStore, companies: dict[str, dict], dry_run: bool,
-             limit: int | None) -> dict:
+             limit: int | None, fetch_page=None) -> dict:
     """--send: sends ONLY drafts you approved (unchanged since approval), with every existing protection."""
     from engine.mail.sent_registry import SentRegistry
 
@@ -229,11 +260,17 @@ def run_send(cfg, base_config, mongo_db, store: OutreachStore, companies: dict[s
     daily_cap = base_config.MAX_EMAILS_PER_DAY
     room = max(0, daily_cap - sends_today(mongo_db))
     ready = ready[: min(room, limit or len(ready))]
+    if ready and not dry_run:
+        ready, gone = drop_unpublished(ready, store, fetch_page or _page_fetcher(cfg))
+        if gone:
+            skipped["address no longer published"] = skipped.get("address no longer published", 0) + gone
     if dry_run or not ready:
         for it in ready:
             log.info(f"[Outreach] 🧪 would send → {it['recipient']['email']}: {it['draft']['subject']}")
-        if not ready:
+        if not ready and room == 0:
             log.info(f"[Outreach] 🛑 Daily email cap reached ({daily_cap} across all platforms).")
+        elif not ready:
+            log.info("[Outreach] Nothing left to send: " + ", ".join(f"{k} ×{v}" for k, v in skipped.items()))
         return {"approved": len(ready), "sent": 0, "skipped": skipped}
 
     from engine.mail.smtp_handler import SMTPHandler

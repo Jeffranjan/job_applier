@@ -31,6 +31,7 @@ python -m engine.research.main --help
 
 - LinkedIn, Naukri and Remote Radar emails use the same AI writer and signature, and say where the job was seen (LinkedIn, Naukri.com, Remotive...).
 - **No repeat emails, ever:** an address emailed once by *any* platform or profile (LinkedIn, Wellfound, Naukri, Remote Radar; `myname` and `myname_fullstack` share the history) is never emailed again. The check happens in the mailer itself against every platform's send history, plus a global `email_send_ledger`, case-insensitive. If MongoDB is unreachable, nothing is sent. To allow a follow-up after N days, set `EMAIL_RECONTACT_DAYS=N` (default `0` = never).
+- **Do-not-contact list:** `--do-not-contact jane@acme.com` (or `acme.com` for the whole company) makes every platform's mailer refuse that address for good. `--do-not-contact-list` shows the list and `--allow-contact` removes an entry. See [Do-not-contact list](COMPANY_INTEL.md#-do-not-contact-list).
 - LinkedIn, Naukri and Remote Radar count `MAX_EMAILS_PER_DAY` per platform per day, across runs (Wellfound caps each run). `--limit` only lowers it for one run.
 - `--k8s` is always opt-in. Without it, nothing Kubernetes-specific (queries, strict filter, "immediate joiner" line) is applied.
 - Output is UTF-8 on every system, so `python main.py ... > run.log` works on Windows too.

@@ -144,11 +144,12 @@ def _epoch_to_iso(val) -> str:
 def fetch_himalayas() -> list[dict]:
     jobs = []
     seen = set()
-    # NOTE: Himalayas search uses `q=` (`keyword=` is silently ignored). Max 20 per page.
+    # NOTE: Himalayas search uses `q=` (`keyword=` is silently ignored) and pages with `page=` (`offset=` is
+    # ignored, so it returned page 1 twice). Max 20 per page.
     endpoints = ["https://himalayas.app/jobs/api?limit=20"]
     for kw in SEARCH_KEYWORDS:
-        for offset in (0, 20):
-            endpoints.append(f"https://himalayas.app/jobs/api/search?q={quote(kw)}&limit=20&offset={offset}")
+        for page in (1, 2):
+            endpoints.append(f"https://himalayas.app/jobs/api/search?q={quote(kw)}&limit=20&page={page}")
     for url in endpoints:
         try:
             r = requests.get(url, headers=HEADERS, timeout=15)

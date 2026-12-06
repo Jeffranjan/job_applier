@@ -1,9 +1,11 @@
 """
 engine/research/enrichers.py
 Public, official APIs used to enrich a company:
-  • Job boards: Greenhouse, Lever, Ashby public posting APIs (made for career pages)
+  • Job boards: the public posting APIs / feeds that applicant-tracking systems publish for career pages
+    (Greenhouse, Lever incl. EU, Ashby, Workable, …), so "is this company hiring for my role?" is answered
+    from the company's own listings
   • Wikidata (CC0 open data): founders + their X / LinkedIn / GitHub, inception, employees, market cap
-  • GitHub public org API: public email, blog, X handle, repos
+  • GitHub public org API: blog, X handle, repos (its public email is context only, never an outreach address)
 """
 
 from __future__ import annotations
@@ -15,8 +17,10 @@ from engine.research.extractors import html_to_text
 
 # ── Job boards ──────────────────────────────────────────────
 _SENIOR = re.compile(r"\b(senior|sr\.?|staff|principal|lead|head|director|vp|manager|architect|chief)\b", re.I)
-# Non-engineering roles that can contain words like "platform" / "cloud" / "infrastructure"
-_NON_ENGINEERING = re.compile(
+# Titles that are usually NOT the role a candidate searched for, even when they contain words such as
+# "platform" or "cloud" ("Cloud Partner Manager"). Nothing about any field is built in: a term that is part of
+# the candidate's own job keywords never rejects a title (a support specialist keeps "Support Specialist").
+_OFF_TARGET = re.compile(
     r"\b(account executive|account manager|sales|business development|bdr|sdr|marketing|recruiter|recruiting|"
     r"talent|customer success|success manager|partner manager|partnerships|counsel|legal|finance|accountant|"
     r"designer|product manager|program manager|solutions consultant|support specialist|operations associate|"
@@ -24,11 +28,18 @@ _NON_ENGINEERING = re.compile(
 _EXP = re.compile(r"(\d{1,2})\s*\+?\s*(?:-|to)?\s*(?:\d{1,2})?\s*\+?\s*years?", re.I)
 
 
-def _job(title, location, url, department="", posted=None, remote=None, text="") -> dict:
+def _job(title, location, url, department="", posted=None, remote=None, text="", salary="") -> dict:
     exp = _EXP.search(text or "")
     return {"title": (title or "").strip(), "location": (location or "").strip(), "url": url,
             "department": department or "", "posted_at": posted, "remote": remote,
-            "min_experience": int(exp.group(1)) if exp else None}
+            "min_experience": int(exp.group(1)) if exp else None, "salary": salary or ""}
+
+
+def _truthy(value) -> bool | None:
+    """Feeds send booleans as true / "True" / "true"; None when the feed doesn't say."""
+    if value is None or value == "":
+        return None
+    return str(value).strip().lower() in ("true", "1", "yes")
 
 
 def fetch_greenhouse(client, token: str) -> list[dict]:
@@ -41,33 +52,78 @@ def fetch_greenhouse(client, token: str) -> list[dict]:
     return jobs
 
 
-def fetch_lever(client, token: str) -> list[dict]:
-    data = client.get_json(f"https://api.lever.co/v0/postings/{token}", params={"mode": "json"}) or []
+def fetch_lever(client, token: str, host: str = "api.lever.co") -> list[dict]:
+    data = client.get_json(f"https://{host}/v0/postings/{token}", params={"mode": "json"}) or []
     return [_job(j.get("text"), (j.get("categories") or {}).get("location"), j.get("hostedUrl"),
                  (j.get("categories") or {}).get("team", ""), j.get("createdAt"),
                  (j.get("workplaceType") == "remote") if j.get("workplaceType") else None,
                  j.get("descriptionPlain") or "") for j in data if isinstance(j, dict)]
 
 
+def fetch_lever_eu(client, token: str) -> list[dict]:
+    """Lever's EU instance (jobs.eu.lever.co) is a separate board on its own API host."""
+    return fetch_lever(client, token, host="api.eu.lever.co")
+
+
 def fetch_ashby(client, token: str) -> list[dict]:
-    data = client.get_json(f"https://api.ashbyhq.com/posting-api/job-board/{token}") or {}
-    return [_job(j.get("title"), j.get("location"), j.get("jobUrl"), j.get("department", ""), j.get("publishedAt"),
-                 j.get("isRemote"), j.get("descriptionPlain") or "") for j in data.get("jobs", [])]
+    data = client.get_json(f"https://api.ashbyhq.com/posting-api/job-board/{token}",
+                           params={"includeCompensation": "true"}) or {}
+    jobs = []
+    for j in data.get("jobs", []):
+        if not isinstance(j, dict) or j.get("isListed") is False:     # unlisted = meant for direct links only
+            continue
+        # isRemote is also true for hybrid roles; workplaceType (OnSite / Remote / Hybrid) is exact
+        wp = str(j.get("workplaceType") or "").lower()
+        remote = (wp == "remote") if wp else j.get("isRemote")
+        pay = (j.get("compensation") or {}).get("compensationTierSummary") or ""
+        jobs.append(_job(j.get("title"), j.get("location"), j.get("jobUrl"), j.get("department", ""),
+                         j.get("publishedAt"), remote, j.get("descriptionPlain") or "", pay))
+    return jobs
 
 
-JOB_FETCHERS = {"greenhouse": fetch_greenhouse, "lever": fetch_lever, "ashby": fetch_ashby}
+def fetch_workable(client, token: str) -> list[dict]:
+    """Workable's documented public account feed (the widget API behind apply.workable.com/<account>)."""
+    data = client.get_json(f"https://apply.workable.com/api/v1/widget/accounts/{token}", params={"details": "true"}) or {}
+    jobs = []
+    for j in data.get("jobs", []) if isinstance(data, dict) else []:
+        place = ", ".join(x for x in (j.get("city"), j.get("country")) if x)
+        text = html_to_text(html_lib.unescape(j.get("description") or "")) + " " + str(j.get("experience") or "")
+        jobs.append(_job(j.get("title"), place, j.get("url") or j.get("shortlink"), j.get("department", ""),
+                         j.get("published_on") or j.get("created_at"), _truthy(j.get("telecommuting")), text))
+    return jobs
+
+
+JOB_FETCHERS = {"greenhouse": fetch_greenhouse, "lever": fetch_lever, "lever_eu": fetch_lever_eu,
+                "ashby": fetch_ashby, "workable": fetch_workable}
+
+# Boards whose public API returns the company's own name, so a guessed board token can be verified
+BOARD_NAME_URLS = {
+    "greenhouse": "https://boards-api.greenhouse.io/v1/boards/{token}",
+    "workable": "https://apply.workable.com/api/v1/widget/accounts/{token}",
+}
+
+
+def _words(text: str) -> set[str]:
+    return set(re.findall(r"[a-z0-9]+", (text or "").lower()))
 
 
 def relevant_jobs(jobs: list[dict], keywords: list[str], max_experience: float) -> list[dict]:
-    """Keep roles matching your keywords, skip senior titles and roles asking for more experience."""
+    """
+    Keep roles matching your keywords, skip off-target and senior titles and roles asking for more experience.
+    Your own keywords are never held against you: "Customer Success" is off-target for an engineer but kept for a
+    customer-success profile, and "Lead" is senior unless your own titles say lead.
+    """
+    own = {w for k in keywords for w in _words(k)}
     out = []
     for j in jobs:
         title = j["title"].lower()
-        if _NON_ENGINEERING.search(title):
+        if any(not _words(m.group(0)) <= own for m in _OFF_TARGET.finditer(title)):
             continue
         if keywords and not any(re.search(r"\b" + re.escape(k) + r"\b", title) for k in keywords):
             continue
-        if max_experience <= 3 and _SENIOR.search(j["title"]) and not re.search(r"\b(junior|jr|associate|entry|new grad|i)\b", title):
+        senior = [m.group(0).lower().rstrip(".") for m in _SENIOR.finditer(title)]
+        if (max_experience <= 3 and any(s not in own for s in senior)
+                and not re.search(r"\b(junior|jr|associate|entry|new grad|i)\b", title)):
             continue
         if j.get("min_experience") is not None and j["min_experience"] > max_experience:
             continue

@@ -168,6 +168,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                         help="Company Intel outreach: approve / edit / reject drafts (nothing is sent without approval)")
     parser.add_argument("--send", action="store_true",
                         help="Company Intel outreach: send ONLY the drafts you approved")
+    # ── Do-not-contact list (every platform) ───────────────
+    parser.add_argument("--do-not-contact", action="append", default=None, metavar="EMAIL_OR_DOMAIN",
+                        help="Never email this address (or every address at this domain) again, on any platform. "
+                             "Repeatable. Use it when someone asks you not to write again")
+    parser.add_argument("--allow-contact", action="append", default=None, metavar="EMAIL_OR_DOMAIN",
+                        help="Remove an address or domain from your do-not-contact list")
+    parser.add_argument("--do-not-contact-list", action="store_true",
+                        help="Show your do-not-contact list and exit")
     parser.add_argument(
         "--apply-only", "--unapplied", "--backlog-only",
         dest="apply_only",
@@ -237,6 +245,39 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def manage_do_not_contact(args: argparse.Namespace, registry_factory=None) -> bool:
+    """--do-not-contact / --allow-contact / --do-not-contact-list. True when one of them ran (then exit)."""
+    if not (args.do_not_contact or args.allow_contact or args.do_not_contact_list):
+        return False
+    from engine.core.config import Config
+
+    Config.load(args.profile)
+    if registry_factory is None:
+        from engine.mail.sent_registry import SentRegistry
+        registry_factory = SentRegistry
+    registry = registry_factory(Config.MONGO_URI, [Config.MONGO_DB])
+    try:
+        for entry in args.do_not_contact or []:
+            try:
+                log.info(f"[Do-not-contact] ⛔ Added {registry.block(entry, reason='added with --do-not-contact')}"
+                         " — it will never be emailed again, on any platform")
+            except ValueError as err:
+                log.error(f"[Do-not-contact] ❌ {err}")
+        for entry in args.allow_contact or []:
+            removed = registry.unblock(entry)
+            log.info(f"[Do-not-contact] {'✅ Removed' if removed else 'ℹ️  Not on the list:'} {entry.strip()}")
+        if args.do_not_contact_list:
+            entries = registry.blocked_entries()
+            log.info(f"[Do-not-contact] {len(entries)} entr{'y' if len(entries) == 1 else 'ies'}"
+                     f" (database {Config.MONGO_DB})")
+            for d in entries:
+                added = d.get("added_at")
+                log.info(f"  {d['entry']}" + (f"   added {added:%Y-%m-%d}" if added else ""))
+    finally:
+        registry.close()
+    return True
+
+
 def cli(argv: list[str] | None = None) -> None:
     """Entry point of the `job-applier` command and of `python main.py` (same flags).
 
@@ -251,6 +292,10 @@ def cli(argv: list[str] | None = None) -> None:
     platform = next((name for name, on in (("naukri", args.naukri), ("remote_radar", args.remote_radar),
                                            ("company_intel", args.company_intel),
                                            ("wellfound", args.wellfound or args.apply_only)) if on), "linkedin")
+    if args.do_not_contact or args.allow_contact or args.do_not_contact_list:
+        setup_logging("do_not_contact", args.profile, to_file=False)    # list upkeep: console only
+        manage_do_not_contact(args)
+        sys.exit(0)
     setup_logging(platform, args.profile, to_file=not args.status)     # --status is read-only: no log file
 
     # Route to other platforms if requested

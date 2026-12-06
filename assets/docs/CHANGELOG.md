@@ -6,6 +6,15 @@ Recent features and fixes that change behaviour.
 
 ## 🆕 New platforms & features
 
+- **Safer Company Intel outreach:**
+  - An address the company gave in a job listing is emailed first, since it invites applications.
+  - A GitHub org's public address is shown for context but never emailed, because GitHub's terms forbid it.
+  - Every email ends with where the address was found ("I found this address on your careers page.").
+  - Just before sending, an address found on a web page is looked up on that page again, and the email is not sent if the address is gone.
+  - Drafts aim for 80–150 words, and subjects that pretend to be a reply or forward (`Re:`, `Fwd:`) are rejected.
+- **Do-not-contact list for every platform:** `--do-not-contact jane@acme.com` (or `acme.com`) makes every mailer refuse that address for good. `--do-not-contact-list` shows the list and `--allow-contact` removes an entry. See [Do-not-contact list](COMPANY_INTEL.md#-do-not-contact-list).
+- **More job boards in Company Intel:** Workable and Lever's EU boards are read through their public APIs, and a site's `security.txt` `Hiring:` line can lead to its careers page.
+
 - **Setup for Windows, macOS and Linux:** [Getting started](GETTING_STARTED.md) now walks through installing Python, Git, Docker and Chrome on each system, then MongoDB (Docker, native or Atlas), your settings, a first safe run and your logins, with a troubleshooting table per system. The MongoDB Docker command now keeps data in a named volume, restarts with Docker and listens on `127.0.0.1` only.
 - **`.env.example` is field-neutral:** search queries, keywords and Wellfound role pages are examples you switch on, so a fresh `.env` searches for your `YOUR_ROLE` titles instead of DevOps ones. Your existing `.env` is not changed. The profile template's resume path is now `assets/resume.pdf`, matching the setup guide, and `EMAIL_RECONTACT_DAYS` plus the Company Intel source switches are documented.
 - **Ready for contributors:** a [Contributing guide](../../CONTRIBUTING.md), a code of conduct, a security policy, issue and pull-request templates, and `python scripts/dev_setup.py`, which creates a safe sandbox: a `.env` in preview mode (`DRY_RUN=true`) and a fake `dev` profile with its own database, so nothing real is sent. CI now runs on every pull request, and `.github/rulesets/` holds the branch and tag protection rules.
@@ -43,6 +52,13 @@ Recent features and fixes that change behaviour.
 - **MIT `LICENSE`** with ownership details.
 
 ## 🛠️ Fixes that change behaviour
+
+- **Company Intel job matching follows your profile:** titles such as "Customer Success" or "Support Specialist" were always dropped as off-target. Now a title is off-target only when it isn't part of your own job keywords.
+- **Ashby jobs:** roles hidden from the public board are skipped, and hybrid roles are no longer counted as remote. Pay ranges are kept.
+- **Lever EU boards** (`jobs.eu.lever.co`) were read from the US API and came back empty. They now use the EU API.
+- **Website lookup order:** Wikidata (open data) is tried before Clearbit's unofficial autocomplete.
+- **Remote Radar, Himalayas search:** the second results page was a repeat of the first (`offset` is ignored). It now uses `page`.
+- **MX check:** a domain whose MX record says it takes no mail ("Null MX") no longer passes.
 
 - **No repeat emails, ever.** Previously Wellfound never marked leads as sent, and platforms didn't share their send history, so recruiters could be emailed again. Now one guard in the mailer checks every platform and profile, plus a global ledger. Stale "pending" leads were repaired. `EMAIL_RECONTACT_DAYS` re-enables follow-ups if you want them.
 - **Wellfound applies only to your roles.** The old filter matched any keyword anywhere in the description and accepted ~42% of all jobs, including Sales, Support and Director posts. Now the job **title** decides (`WF_TITLE_KEYWORDS`), with seniority and non-engineering titles excluded, and scraping saves only matching jobs.

@@ -64,7 +64,8 @@ def check_syntax(email: str) -> bool:
 def check_domain_mx(domain: str) -> bool:
     """
     Query DNS for active MX (Mail Exchange) records.
-    Returns True if domain has mail servers configured.
+    Returns True if domain has mail servers configured. A "Null MX" (RFC 7505: a single MX of ".") means the
+    domain accepts no mail at all, so it is False; with no MX at all, an A record still counts (RFC 5321).
     """
     domain = domain.lower().strip()
     if domain in _DOMAIN_MX_CACHE:
@@ -74,8 +75,9 @@ def check_domain_mx(domain: str) -> bool:
         # Check MX records
         answers = dns.resolver.resolve(domain, 'MX', lifetime=4.0)
         if answers and len(answers) > 0:
-            _DOMAIN_MX_CACHE[domain] = True
-            return True
+            hosts = {str(getattr(r, "exchange", "")).strip() for r in answers}
+            _DOMAIN_MX_CACHE[domain] = not hosts <= {".", ""}
+            return _DOMAIN_MX_CACHE[domain]
     except (dns.resolver.NoAnswer, dns.resolver.NXDOMAIN, dns.resolver.NoNameservers):
         # Fallback: check if domain has an A record (can accept mail in older RFCs)
         try:

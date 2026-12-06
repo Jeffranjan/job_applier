@@ -12,7 +12,7 @@ from urllib.parse import urlparse
 
 from engine.research import extractors as ex
 from engine.research import signals
-from engine.research.enrichers import JOB_FETCHERS, github_org, relevant_jobs, wikidata_lookup
+from engine.research.enrichers import BOARD_NAME_URLS, JOB_FETCHERS, github_org, relevant_jobs, wikidata_lookup
 
 PAGE_PRIORITY = ("team", "about", "product", "pricing", "careers", "contact", "customers", "press")
 MAX_SITE_FOUNDERS = 4
@@ -25,19 +25,32 @@ def _same_site(url: str, domain: str) -> bool:
 
 def _probe_is_this_company(client, board: str, token: str, domain: str, name: str | None) -> bool:
     """
-    A guessed board token (e.g. 'acme') may belong to a DIFFERENT company. Greenhouse exposes the board's
-    company name, so check it. Ashby/Lever don't — accept those only when the website's domain AND the
-    company name both point at the same token.
+    A guessed board token (e.g. 'acme') may belong to a DIFFERENT company. Greenhouse and Workable expose
+    the board's company name, so check it. Ashby/Lever don't — accept those only when the website's domain
+    AND the company name both point at the same token.
     """
     from engine.research.resolver import norm_name
 
     base = norm_name(domain.split(".")[0])
     key = norm_name(name or "") or base
-    if board == "greenhouse":
-        meta = client.get_json(f"https://boards-api.greenhouse.io/v1/boards/{token}") or {}
-        board_name = norm_name(meta.get("name", ""))
+    if board in BOARD_NAME_URLS:
+        meta = client.get_json(BOARD_NAME_URLS[board].format(token=token)) or {}
+        board_name = norm_name(meta.get("name", "")) if isinstance(meta, dict) else ""
         return bool(board_name) and board_name in (key, base)
     return norm_name(token) == base and (not name or key == base)
+
+
+def _security_txt_hiring(client, site_url: str) -> list[str]:
+    """'Hiring:' links from the site's /.well-known/security.txt (robots-checked, tiny, optional)."""
+    from urllib.parse import urljoin
+
+    get_text = getattr(client, "get_text", None)
+    if get_text is None:
+        return []
+    try:
+        return ex.security_txt_hiring(get_text(urljoin(site_url, "/.well-known/security.txt")) or "")
+    except Exception:
+        return []
 
 
 def _ats_candidates(domain: str, name: str | None) -> list[str]:
@@ -114,6 +127,15 @@ def research_company(company: dict, client, cfg) -> dict:
             for url in discovered.get(kind, [])[:2]:
                 if url not in [q[0] for q in queue] and url.rstrip("/") != final_url.rstrip("/"):
                     queue.append((url, kind))
+        if not discovered.get("careers"):
+            # No careers link on the homepage: a security.txt "Hiring:" field may name the careers page / job board
+            for url in _security_txt_hiring(client, final_url):
+                for k, v in ex.detect_ats(url).items():
+                    profile["job_boards"].setdefault(k, v)
+                if _same_site(url, domain):
+                    discovered["careers"] = [url]
+                    queue.insert(0, (url, "careers"))
+                    break
         if discovered.get("careers"):
             profile["careers_url"] = discovered["careers"][0]
         page_urls = {kind: next(iter(discovered.get(kind) or []), None) for kind in ("product", "pricing", "docs", "customers")}
