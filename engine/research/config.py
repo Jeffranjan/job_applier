@@ -57,6 +57,12 @@ class CompanyIntelConfig:
     USE_GITHUB: bool = True
     USE_FEEDS: bool = True                  # company blog / changelog RSS-Atom feed (recent updates)
     USE_HN: bool = True                     # Hacker News launches (founders in their own words)
+    USE_DNS_PROFILE: bool = True            # mail provider, SPF services, DMARC, verification records
+    USE_RDAP: bool = True                   # domain registration date (official registry lookup)
+    USE_FUNDING_FEEDS: bool = True          # six startup-funding RSS feeds, matched by name/domain
+    USE_NEWS: bool = False                  # GDELT news (last 3 months; slow, so opt-in)
+    USE_TRANCO: bool = False                # Tranco top-1M rank (downloads ~10 MB once a day; opt-in)
+    TRACK_JOBS: bool = True                 # dated job snapshots → "open roles 12 → 18 since …"
     AI_SUMMARY: bool = True                 # AI company & product summary (shared AI chain)
     CANDIDATE_ROLE: str = ""
     CANDIDATE_SKILLS: str = ""
@@ -122,6 +128,12 @@ class CompanyIntelConfig:
         cls.USE_GITHUB = _bool(s("CI_USE_GITHUB"), True)
         cls.USE_FEEDS = _bool(s("CI_USE_FEEDS"), True)
         cls.USE_HN = _bool(s("CI_USE_HN"), True)
+        cls.USE_DNS_PROFILE = _bool(s("CI_USE_DNS"), True)
+        cls.USE_RDAP = _bool(s("CI_USE_RDAP"), True)
+        cls.USE_FUNDING_FEEDS = _bool(s("CI_USE_FUNDING_NEWS"), True)
+        cls.USE_NEWS = _bool(s("CI_USE_NEWS"), False)
+        cls.USE_TRANCO = _bool(s("CI_USE_TRANCO"), False)
+        cls.TRACK_JOBS = _bool(s("CI_TRACK_JOBS"), True)
         cls.GITHUB_TOKEN = s("GITHUB_TOKEN", "")
         cls.MONGO_URI = BaseConfig.MONGO_URI
         cls.MONGO_DB = BaseConfig.MONGO_DB
@@ -144,6 +156,8 @@ class CompanyIntelConfig:
                  f"{'⚠️ none: set YOUR_ROLE or CI_JOB_KEYWORDS' if not cls.JOB_KEYWORDS else ''}")
         log.info(f"  Wikidata/GitHub  : {cls.USE_WIKIDATA}/{cls.USE_GITHUB} | MX check: {cls.VERIFY_EMAIL_MX} "
                  f"| AI summary: {cls.AI_SUMMARY}")
+        log.info(f"  Signals          : DNS {cls.USE_DNS_PROFILE} | domain age {cls.USE_RDAP} | funding news "
+                 f"{cls.USE_FUNDING_FEEDS} | news {cls.USE_NEWS} | Tranco {cls.USE_TRANCO} | job trend {cls.TRACK_JOBS}")
         log.info(f"  MongoDB          : {cls.MONGO_DB}.{cls.COLLECTION}")
         log.info("=" * 55)
 

@@ -15,6 +15,13 @@ Recent features and fixes that change behaviour.
 - **Do-not-contact list for every platform:** `--do-not-contact jane@acme.com` (or `acme.com`) makes every mailer refuse that address for good. `--do-not-contact-list` shows the list and `--allow-contact` removes an entry. See [Do-not-contact list](COMPANY_INTEL.md#-do-not-contact-list).
 - **More job boards in Company Intel:** Workable, Lever's EU boards, Personio, Teamtailor, Pinpoint, Gem and Polymer are read through their public feeds. A careers page's own schema.org job data is used when no board is found, and a site's `security.txt` `Hiring:` line can lead to its careers page.
 - **More companies to research:** `--source remoteintech` (Remote In Tech's ~870 remote-friendly companies), `--source oss` (~1,200 commercial open-source companies) and `--source techstars` (Techstars' ~2,800 portfolio companies). `all` includes them. Each company still goes through the job-board check.
+- **Company signals in the Company Intel export:**
+  - Hiring trend from dated job snapshots ("12 → 18 open roles since …").
+  - Funding news from five startup-funding feeds.
+  - DNS profile (mail provider, services, DMARC) and domain age.
+  - Optional GDELT news (`CI_USE_NEWS=true`) and Tranco rank (`CI_USE_TRANCO=true`).
+
+  See the [Company Intel guide](COMPANY_INTEL.md).
 - **Hacker News "Who is hiring?":** an address in a company's own post is treated as an invitation and emailed first, and the email says it was found there.
 
 - **Setup for Windows, macOS and Linux:** [Getting started](GETTING_STARTED.md) now walks through installing Python, Git, Docker and Chrome on each system, then MongoDB (Docker, native or Atlas), your settings, a first safe run and your logins, with a troubleshooting table per system. The MongoDB Docker command now keeps data in a named volume, restarts with Docker and listens on `127.0.0.1` only.

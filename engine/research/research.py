@@ -368,6 +368,13 @@ def research_company(company: dict, client, cfg) -> dict:
             profile["ai_summary"] = summary
             profile["description"] = profile["description"] or summary.get("one_liner")
 
+    # ── 4d. Open signals: DNS profile, domain age, funding news, news (each optional, CI_USE_*) ──
+    from engine.research import open_signals
+
+    signals_found = open_signals.collect(client, profile, cfg)
+    if signals_found:
+        profile["signals"] = signals_found
+
     # ── 5. Emails: classify + optional MX check ────────────
     verify = None
     if cfg.VERIFY_EMAIL_MX:

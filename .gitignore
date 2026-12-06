@@ -127,3 +127,6 @@ screening_qa.json
 *.xlsx
 # Claude Code local settings
 .claude/settings.local.json
+
+# ─── Downloaded open data (e.g. the Tranco list), refreshed automatically ───
+cache/

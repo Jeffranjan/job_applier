@@ -18,7 +18,7 @@ from urllib3.util.retry import Retry
 
 MAX_BYTES = 2_000_000  # never download more than ~2 MB per page
 # Hosts that ask for a slower pace than the default (seconds between requests)
-HOST_DELAYS = {"apply.workable.com": 5.0}
+HOST_DELAYS = {"apply.workable.com": 5.0, "api.gdeltproject.org": 5.0}
 
 
 class PoliteClient:
@@ -157,11 +157,17 @@ class PoliteClient:
         except (requests.RequestException, ValueError):
             return None
 
-    def get_json(self, url: str, params: dict | None = None, headers: dict | None = None):
-        """Fetch JSON from a public API (APIs are meant for programmatic access)."""
+    def get_json(self, url: str, params: dict | None = None, headers: dict | None = None,
+                 timeout: float | None = None, retry: bool = True):
+        """Fetch JSON from a public API (APIs are meant for programmatic access).
+        retry=False: one attempt only, for slow APIs where a timed-out retry would only double the wait."""
         self._throttle(urlparse(url).netloc)
         try:
-            r = self.session.get(url, params=params, headers=headers, timeout=self.timeout + 15)
+            if retry:
+                r = self.session.get(url, params=params, headers=headers, timeout=timeout or self.timeout + 15)
+            else:
+                r = requests.get(url, params=params, headers={"User-Agent": self.user_agent, **(headers or {})},
+                                 timeout=timeout or self.timeout + 15)
             if r.status_code != 200:
                 return None
             return r.json()

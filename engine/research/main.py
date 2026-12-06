@@ -68,6 +68,9 @@ CSV_FIELDS = [
     "tagline", "industries", "overview", "products", "key_features", "pricing_model", "plans", "price_points",
     "open_source", "product_page", "pricing_page", "docs_page", "target_customers", "use_cases",
     "business_model", "tech_keywords", "candidate_fit",
+    # signals (see COMPANY_INTEL.md): growth, legitimacy, news
+    "open_roles_trend", "domain_age_years", "mail_provider", "dmarc", "email_services", "tranco_rank",
+    "funding_news", "news",
 ]
 
 
@@ -139,6 +142,32 @@ def _flat(p: dict) -> dict:
         "open_jobs": len(p.get("jobs") or []), "relevant_jobs": len(rel),
         "relevant_job_links": " | ".join(f"{j['title']} → {j['url']}" for j in rel[:5]),
         **_flat_company(p),
+        **_flat_signals(p),
+    }
+
+
+def trend_text(t: dict | None) -> str:
+    """{'open_now': 18, 'open_before': 12, 'since': '2026-10-01', 'new_roles': 7} → '12 → 18 open roles since 2026-10-01 (7 new)'."""
+    if not t:
+        return ""
+    new = f" ({t['new_roles']} new)" if t.get("new_roles") else ""
+    return f"{t['open_before']} → {t['open_now']} open roles since {t['since']}{new}"
+
+
+def _flat_signals(p: dict) -> dict:
+    s = p.get("signals") or {}
+    dns = s.get("dns") or {}
+    news = lambda items: " | ".join(f"{i.get('date', '')} {i.get('title', '')} ({i.get('site', '')}) → {i.get('url', '')}"  # noqa: E731
+                                    for i in (items or [])[:3])
+    return {
+        "open_roles_trend": trend_text(p.get("job_trend")),
+        "domain_age_years": (s.get("domain_age") or {}).get("age_years", ""),
+        "mail_provider": dns.get("mail_provider", ""),
+        "dmarc": dns.get("dmarc", ""),
+        "email_services": ", ".join(dns.get("spf_services") or []),
+        "tranco_rank": s.get("tranco_rank", ""),
+        "funding_news": news(s.get("funding_news")),
+        "news": news(s.get("news")),
     }
 
 
@@ -196,6 +225,24 @@ def _merge(groups: list[list[dict]]) -> list[dict]:
                 cur.update(domain=c["domain"], website=c.get("website"))
                 by_key[c["domain"]] = cur
     return unique
+
+
+def add_tranco_ranks(profiles: list[dict], db=None, path: str | None = None, download=None) -> int:
+    """Tranco top-1M rank for this run's companies (list read locally, refreshed at most once a day)."""
+    from engine.research import open_signals
+
+    path = path or open_signals.tranco_file()
+    if not open_signals.refresh_tranco(path, download):
+        log.info("[Company Intel] Tranco list unavailable (download failed); ranks skipped")
+        return 0
+    ranks = open_signals.tranco_ranks(path, {p["domain"] for p in profiles if p.get("domain")})
+    for p in profiles:
+        if p.get("domain") in ranks:
+            p.setdefault("signals", {})["tranco_rank"] = ranks[p["domain"]]
+            if db is not None:
+                db.upsert(p)
+    log.info(f"[Company Intel] Tranco list (tranco-list.eu): {len(ranks)} of {len(profiles)} companies in the top 1M")
+    return len(ranks)
 
 
 def collect_companies(client, db, args) -> list[dict]:
@@ -368,9 +415,16 @@ def run_pipeline(args=None):
             if p in ("recent", "duplicate"):
                 skipped_recent += 1
                 continue
+            if Config.TRACK_JOBS:
+                try:
+                    p["job_trend"] = db.record_jobs(p["domain"], p.get("jobs") or [], len(p.get("relevant_jobs") or []))
+                except Exception as err:     # a trend is a nice-to-have: never lose the profile over it
+                    p.setdefault("errors", []).append(f"job trend: {err}")
             db.upsert(p)          # saved as soon as it's done (safe to Ctrl+C)
             profiles.append(p)
             _print_profile(i, len(companies), p)
+    if Config.USE_TRANCO and profiles:
+        add_tranco_ranks(profiles, db)
     if skipped_recent:
         log.info(f"[Company Intel] Skipped {skipped_recent} whose website was researched recently or already in this run")
     if unresolved:
