@@ -7,7 +7,7 @@ import json
 
 import pytest
 
-from ai import form_answers as fa
+from engine.ai import form_answers as fa
 
 PROFILE = {
     "name": "Test Person", "first_name": "Test", "last_name": "Person", "email": "test.person@example.com",
@@ -247,15 +247,17 @@ FORM_HTML = """<!doctype html><html><body>
   <fieldset><legend>Which of these tools have you used?</legend>
     <label><input type="checkbox" name="tools">Kubernetes</label><label><input type="checkbox" name="tools">Rust</label>
     <label><input type="checkbox" name="tools">Terraform</label></fieldset>
-  <label for="gen">Gender</label><select id="gen"><option value="">Select…</option><option>Male</option><option>Female</option><option>Prefer not to say</option></select>
-  <label for="exp">Years of experience</label><select id="exp"><option value="">Select…</option><option>0-1</option><option>1-3</option><option>3-5</option></select>
+  <label for="gen">Gender</label>
+  <select id="gen"><option value="">Select…</option><option>Male</option><option>Female</option><option>Prefer not to say</option></select>
+  <label for="exp">Years of experience</label>
+  <select id="exp"><option value="">Select…</option><option>0-1</option><option>1-3</option><option>3-5</option></select>
   <label><input type="checkbox" name="consent">I agree to the privacy policy</label>
 </div></body></html>"""
 
 
 def test_wellfound_page_scripts_in_a_real_browser(tmp_path):
     sync_api = pytest.importorskip("playwright.sync_api")
-    from wellfound.scraper.auto_apply import _handle_screening_questions
+    from personal.wellfound.scraper.auto_apply import _handle_screening_questions
 
     page_file = tmp_path / "form.html"
     page_file.write_text(FORM_HTML, encoding="utf-8")
@@ -311,7 +313,7 @@ FORM_HTML_2 = """<!doctype html><html><body>
 
 def test_id_linked_radio_labels_comboboxes_and_retries_in_a_real_browser(tmp_path):
     sync_api = pytest.importorskip("playwright.sync_api")
-    from wellfound.scraper.auto_apply import EXTRACT_QUESTIONS_JS, _handle_screening_questions
+    from personal.wellfound.scraper.auto_apply import EXTRACT_QUESTIONS_JS, _handle_screening_questions
 
     page_file = tmp_path / "form2.html"
     page_file.write_text(FORM_HTML_2, encoding="utf-8")

@@ -4,13 +4,14 @@ Everything is simulated: clipboard, browser and keyboard input. No network, no r
 """
 
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-import config as config_mod
-from config import Config
+import engine.core.config as config_mod
+from engine.core.config import Config
 
 GOOD_EMAIL_BODY = ("Hi there,\n\nI came across your post regarding the DevOps Engineer role at Acme Cloud and would like to "
                    "express my strong interest. Over the last two years I have built Kubernetes platforms on AWS, written "
@@ -23,7 +24,8 @@ COMBINED_ANSWER = "SUBJECT: DevOps Engineer Role at Acme Cloud | Test Person\n--
 @pytest.fixture
 def assisted(monkeypatch, tmp_path):
     """A person at the keyboard; clipboard/browser/input are fakes the test scripts."""
-    from ai import assisted_provider, clipboard
+    from engine.ai import clipboard
+    from engine.ai.providers import assisted as assisted_provider
 
     assisted_provider.reset()
     monkeypatch.setattr(config_mod, "_stdin_is_tty", lambda: True)
@@ -54,13 +56,13 @@ def assisted(monkeypatch, tmp_path):
 
 # ── Phase 0 ───────────────────────────────────────────────────
 def test_no_provider_prints_free_options_once(monkeypatch, capsys):
-    from ai import llm_handler
+    from engine.ai import router
 
     monkeypatch.setattr(Config, "AI_PROVIDERS", [])
-    monkeypatch.setattr(Config, "ENABLED_AI_PROVIDERS", {p: False for p in Config.ALL_AI_PROVIDERS})
-    monkeypatch.setattr(llm_handler, "_NO_KEY_HINT_SHOWN", False)
-    assert llm_handler._generate_text("hi", 50, 0.3) == (None, "templates")
-    llm_handler._generate_text("hi", 50, 0.3)
+    monkeypatch.setattr(Config, "ENABLED_AI_PROVIDERS", dict.fromkeys(Config.ALL_AI_PROVIDERS, False))
+    monkeypatch.setattr(router, "_NO_KEY_HINT_SHOWN", False)
+    assert router.generate_with_provider("hi", 50, 0.3) == (None, "templates")
+    router.generate_with_provider("hi", 50, 0.3)
     out = capsys.readouterr().out
     assert out.count("No API key? Free options") == 1
     assert "aistudio.google.com" in out and "--ai assisted" in out
@@ -90,29 +92,29 @@ def test_automated_run_with_null_stdin_is_not_a_person():
     from pathlib import Path
 
     root = str(Path(__file__).resolve().parent.parent)
-    out = subprocess.run([sys.executable, "-c", f"import sys; sys.path.insert(0, r'{root}'); import config; "
-                                                "print(config._stdin_is_tty())"],
+    out = subprocess.run([sys.executable, "-c", f"import sys; sys.path.insert(0, r'{root}'); "
+                                                "import engine.core.config as config; print(config._stdin_is_tty())"],
                          stdin=subprocess.DEVNULL, capture_output=True, text=True, cwd=root)
     assert out.returncode == 0, out.stderr
     assert out.stdout.strip().splitlines()[-1] == "False"
 
 
 def test_live_apply_steps_never_wait_for_a_person(assisted, monkeypatch):
-    from ai import llm_handler
+    from engine.ai import router
 
     def must_not_run(*a, **k):
         raise AssertionError("assisted mode must never answer screening questions / intro notes")
 
-    monkeypatch.setattr(llm_handler, "_call_assisted", must_not_run)
+    monkeypatch.setattr(router, "_call_assisted", must_not_run)
     for purpose in ("screening", "intro_note", "general"):
-        assert llm_handler._generate_text("q", 50, 0.2, purpose=purpose) == (None, "templates")
+        assert router.generate_with_provider("q", 50, 0.2, purpose=purpose) == (None, "templates")
 
 
 def test_assisted_for_setting_can_never_include_live_steps(monkeypatch):
     monkeypatch.setitem(config_mod._INITIAL_SHELL_ENV, "ASSISTED_FOR", "email,screening,intro_note,summary")
     try:
         Config.load()
-        assert Config.ASSISTED_FOR == {"email", "summary"}
+        assert {"email", "summary"} == Config.ASSISTED_FOR
     finally:
         config_mod._INITIAL_SHELL_ENV.pop("ASSISTED_FOR", None)
         Config.load()
@@ -121,7 +123,7 @@ def test_assisted_for_setting_can_never_include_live_steps(monkeypatch):
 def test_cli_flags_set_site_and_chain(monkeypatch):
     import os
 
-    import main
+    import engine.cli as main
 
     monkeypatch.delenv("AI_PROVIDERS", raising=False)
     monkeypatch.delenv("ASSISTED_SITE", raising=False)
@@ -144,12 +146,12 @@ def test_happy_path_email(assisted):
 
 
 def test_full_email_flow_through_generate_email_content(assisted):
-    from ai import llm_handler
+    from engine.ai import email_writer
 
-    mod, st = assisted
+    _mod, st = assisted
     st.inputs = ["y", "", "y"]
     st.clipboard = [COMBINED_ANSWER]
-    subject, body = llm_handler.generate_email_content("We are hiring a DevOps Engineer.", "Acme Cloud")
+    subject, body = email_writer.generate_email_content("We are hiring a DevOps Engineer.", "Acme Cloud")
     assert subject == "DevOps Engineer Role at Acme Cloud | Test Person"
     assert "Kubernetes platforms on AWS" in body
 
@@ -215,7 +217,7 @@ def test_max_per_run(assisted, monkeypatch):
 
 
 def test_clipboard_unavailable_falls_back_to_files(assisted, monkeypatch):
-    from ai import clipboard
+    from engine.ai import clipboard
 
     mod, st = assisted
     monkeypatch.setattr(clipboard, "copy", lambda text: False)
@@ -235,12 +237,12 @@ def test_clipboard_unavailable_falls_back_to_files(assisted, monkeypatch):
     ('Here you go:\n```json\n{"subject": "S", "body": "B"}\n```\nAnything else?', "outreach", '{"subject": "S", "body": "B"}'),
 ])
 def test_clean_answer(raw, purpose, expected):
-    from ai.assisted_provider import clean_answer
+    from engine.ai.providers.assisted import clean_answer
     assert clean_answer(raw, purpose) == expected
 
 
 def test_outreach_drafting_is_one_at_a_time_in_assisted_mode():
-    from company_intel.outreach import draft_all
+    from engine.research.outreach.pipeline import draft_all
 
     seen_threads = set()
 
@@ -265,10 +267,11 @@ def test_outreach_drafting_is_one_at_a_time_in_assisted_mode():
 
 # ── Phase 2: batch prompt pack ────────────────────────────────
 def _candidate(**kw):
-    base = dict(PROFILE_NAME="sidharth", YOUR_NAME="Test Person", YOUR_ROLE="DevOps & Cloud Engineer",
-                YOUR_EXPERIENCE="2 years", YOUR_SKILLS="Kubernetes, AWS, Terraform", YOUR_VALUE_PROPOSITION="",
-                YOUR_PROJECTS="", NOTICE_PERIOD="", active_notice_period=lambda: "", ASSISTED_BATCH_SIZE=2,
-                ASSISTED_SITE="claude", ASSISTED_OPEN_BROWSER=False, SMTP_EMAIL="me@example.com", YOUR_MOBILE="+91 90000 11111")
+    base = {"PROFILE_NAME": "sidharth", "YOUR_NAME": "Test Person", "YOUR_ROLE": "DevOps & Cloud Engineer",
+            "YOUR_EXPERIENCE": "2 years", "YOUR_SKILLS": "Kubernetes, AWS, Terraform", "YOUR_VALUE_PROPOSITION": "",
+            "YOUR_PROJECTS": "", "NOTICE_PERIOD": "", "active_notice_period": lambda: "", "ASSISTED_BATCH_SIZE": 2,
+            "ASSISTED_SITE": "claude", "ASSISTED_OPEN_BROWSER": False, "SMTP_EMAIL": "me@example.com",
+            "YOUR_MOBILE": "+91 90000 11111"}
     base.update(kw)
     return SimpleNamespace(**base)
 
@@ -296,12 +299,12 @@ def _body(company, greeting="Hi there,"):
 
 
 def test_export_pack_writes_parts_and_manifest(tmp_path):
-    from company_intel.outreach import export_pack
+    from engine.research.outreach.assisted_batch import export_pack
 
     copied = []
     res = export_pack(_pairs(3), _candidate(), tmp_path, spam_words=["free"], copy_fn=lambda t: copied.append(t) or True)
     assert res["count"] == 3 and len(res["parts"]) == 2                     # batch size 2 → 2 parts
-    part1 = open(res["parts"][0], encoding="utf-8").read()
+    part1 = Path(res["parts"][0]).read_text(encoding="utf-8")
     assert "id: acme.dev" in part1 and "id: beta.dev" in part1 and "gamma.dev" not in part1
     assert 'Start with "Hi Asha," exactly.' in part1
     assert "<company_material>" in part1 and "Return ONLY a JSON array" in part1
@@ -309,7 +312,7 @@ def test_export_pack_writes_parts_and_manifest(tmp_path):
     for secret in ("asha@acme.dev", "careers@beta.dev", "me@example.com", "90000"):
         assert secret not in part1
     assert copied == [part1]
-    manifest = json.loads(open(res["manifest"], encoding="utf-8").read())
+    manifest = json.loads(Path(res["manifest"]).read_text(encoding="utf-8"))
     assert manifest["profile"] == "sidharth" and set(manifest["items"]) == {"acme.dev", "beta.dev", "gamma.dev"}
     assert manifest["items"]["acme.dev"]["email"] == "asha@acme.dev"
 
@@ -326,12 +329,12 @@ class _FakeStore:
 
 
 def _export(tmp_path):
-    from company_intel.outreach import export_pack
+    from engine.research.outreach.assisted_batch import export_pack
     return export_pack(_pairs(4), _candidate(ASSISTED_BATCH_SIZE=10), tmp_path, spam_words=["free"], copy_fn=lambda t: True)
 
 
 def test_import_pack_validates_and_saves(tmp_path):
-    from company_intel.outreach import import_pack
+    from engine.research.outreach.assisted_batch import import_pack
 
     res = _export(tmp_path)
     answer = "Here are your emails:\n```json\n" + json.dumps([
@@ -353,14 +356,14 @@ def test_import_pack_validates_and_saves(tmp_path):
 
 
 def test_import_refuses_other_profile_and_old_packs(tmp_path):
-    from company_intel.outreach import import_pack
+    from engine.research.outreach.assisted_batch import import_pack
 
     res = _export(tmp_path)
     with pytest.raises(ValueError, match="made for profile 'sidharth'"):
         import_pack("[]", res["manifest"], _FakeStore(), _candidate(PROFILE_NAME="sakshi"), {})
-    manifest = json.loads(open(res["manifest"], encoding="utf-8").read())
-    manifest["created_at"] = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()
-    open(res["manifest"], "w", encoding="utf-8").write(json.dumps(manifest))
+    manifest = json.loads(Path(res["manifest"]).read_text(encoding="utf-8"))
+    manifest["created_at"] = (datetime.now(UTC) - timedelta(days=30)).isoformat()
+    Path(res["manifest"]).write_text(json.dumps(manifest), encoding="utf-8")
     with pytest.raises(ValueError, match="older than"):
         import_pack("[]", res["manifest"], _FakeStore(), _candidate(), {})
 
@@ -372,13 +375,14 @@ def test_import_refuses_other_profile_and_old_packs(tmp_path):
     ("not json at all", 0),
 ])
 def test_parse_pack_answer_shapes(raw, n):
-    from company_intel.outreach import parse_pack_answer
+    from engine.research.outreach.assisted_batch import parse_pack_answer
     assert len(parse_pack_answer(raw)) == n
 
 
 def test_imported_drafts_are_reused_by_the_normal_send_step(tmp_path):
     """An imported draft must look exactly like a dry-run draft to _reusable() (same address + profile, fresh)."""
-    from company_intel.outreach import _reusable, import_pack
+    from engine.research.outreach.assisted_batch import import_pack
+    from engine.research.outreach.pipeline import _reusable
 
     res = _export(tmp_path)
     answer = json.dumps([{"id": "acme.dev", "subject": "Infra tooling at Acme and my DevOps work",

@@ -10,7 +10,6 @@ profiles/*
 !profiles/_template/
 assets/*
 !assets/README.txt
-!assets/.gitkeep
 session/
 **/session/*.json
 *cookies*.json
