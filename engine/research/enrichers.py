@@ -2,8 +2,9 @@
 engine/research/enrichers.py
 Public, official APIs used to enrich a company:
   • Job boards: the public posting APIs / feeds that applicant-tracking systems publish for career pages
-    (Greenhouse, Lever incl. EU, Ashby, Workable, …), so "is this company hiring for my role?" is answered
-    from the company's own listings
+    (Greenhouse, Lever incl. EU, Ashby, Workable, Personio, Teamtailor, Pinpoint, Gem, Polymer), plus the
+    schema.org JobPosting data on a careers page, so "is this company hiring for my role?" is answered from the
+    company's own listings. Only job fields are kept (never the recruiter names some feeds include).
   • Wikidata (CC0 open data): founders + their X / LinkedIn / GitHub, inception, employees, market cap
   • GitHub public org API: blog, X handle, repos (its public email is context only, never an outreach address)
 """
@@ -11,9 +12,10 @@ Public, official APIs used to enrich a company:
 from __future__ import annotations
 
 import html as html_lib
+import json
 import re
 
-from engine.research.extractors import html_to_text
+from engine.research.extractors import JSONLD_RE, html_to_text
 
 # ── Job boards ──────────────────────────────────────────────
 _SENIOR = re.compile(r"\b(senior|sr\.?|staff|principal|lead|head|director|vp|manager|architect|chief)\b", re.I)
@@ -93,8 +95,140 @@ def fetch_workable(client, token: str) -> list[dict]:
     return jobs
 
 
+# XML feeds are read with simple patterns (no XML parser → no entity attacks on untrusted input)
+def _plain(raw: str | None) -> str:
+    raw = re.sub(r"<!\[CDATA\[(.*?)\]\]>", r"\1", raw or "", flags=re.S)
+    return re.sub(r"\s+", " ", html_lib.unescape(re.sub(r"<[^>]+>", " ", raw))).strip()
+
+
+def _xml_blocks(xml: str | None, tag: str) -> list[str]:
+    return re.findall(rf"<{re.escape(tag)}\b[^>]*>(.*?)</{re.escape(tag)}>", xml or "", re.S | re.I)
+
+
+def _xml_value(block: str, tag: str) -> str:
+    found = _xml_blocks(block, tag)
+    return _plain(found[0]) if found else ""
+
+
+def _named(value) -> dict:
+    """{'name': …} whether the feed sent an object or a plain string."""
+    return value if isinstance(value, dict) else {"name": value or ""}
+
+
+def _as_list(value) -> list:
+    return value if isinstance(value, list) else [value]
+
+
+def _items(data, *keys) -> list[dict]:
+    """A JSON feed's job list, whether it is the top-level list or under one of `keys`."""
+    if isinstance(data, dict):
+        data = next((data[k] for k in keys if isinstance(data.get(k), list)), [])
+    return [j for j in data if isinstance(j, dict)] if isinstance(data, list) else []
+
+
+def fetch_personio(client, token: str) -> list[dict]:
+    """Personio's documented XML feed (the employer switches it on); .de and .com hosts."""
+    for host in (f"https://{token}.jobs.personio.de", f"https://{token}.jobs.personio.com"):
+        xml = client.get_xml(f"{host}/xml", params={"language": "en"})
+        if xml:
+            break
+    else:
+        return []
+    jobs = []
+    for pos in _xml_blocks(xml, "position"):
+        pos = re.sub(r"<jobDescriptions\b.*?</jobDescriptions>", " ", pos, flags=re.S | re.I)   # free text: may name people
+        office, years = _xml_value(pos, "office"), _xml_value(pos, "yearsOfExperience")
+        url = _xml_value(pos, "applyUrl") or f"{host}/job/{_xml_value(pos, 'id')}"
+        jobs.append(_job(_xml_value(pos, "name"), office, url, _xml_value(pos, "department"), _xml_value(pos, "createdAt") or None,
+                         True if "remote" in office.lower() else None, f"{years} years" if years[:1].isdigit() else ""))
+    return jobs
+
+
+def fetch_teamtailor(client, token: str) -> list[dict]:
+    """Teamtailor's public RSS feed of a careers site (robots.txt-checked)."""
+    xml = client.get_feed(f"https://{token}.teamtailor.com/jobs.rss") or ""
+    jobs = []
+    for item in _xml_blocks(xml, "item"):
+        loc = (_xml_blocks(item, "tt:location") or [""])[0]
+        place = ", ".join(x for x in (_xml_value(loc, "tt:city"), _xml_value(loc, "tt:country")) if x)
+        status = _xml_value(item, "remoteStatus").lower()            # none | hybrid | temporary | fully
+        jobs.append(_job(_xml_value(item, "title"), place, _xml_value(item, "link"), _xml_value(item, "tt:department"),
+                         _xml_value(item, "pubDate") or None, (status == "fully") if status else None))
+    return jobs
+
+
+def fetch_pinpoint(client, token: str) -> list[dict]:
+    """Pinpoint's documented postings.json (jobs.json is deprecated)."""
+    jobs = []
+    for j in _items(client.get_json(f"https://{token}.pinpointhq.com/postings.json"), "data", "postings"):
+        loc, dept = _named(j.get("location")), _named(j.get("department"))
+        url = f"https://{token}.pinpointhq.com{j['path']}" if str(j.get("path") or "").startswith("/") else j.get("url")
+        wp = str(j.get("workplace_type") or "").lower()
+        pay = ""
+        if j.get("compensation_visible") and j.get("compensation_minimum"):
+            pay = " ".join(str(x) for x in (j.get("compensation_minimum"), "-", j.get("compensation_maximum") or "",
+                                            j.get("compensation_currency") or "", j.get("compensation_frequency") or "") if x)
+        jobs.append(_job(j.get("title"), loc.get("name") or loc.get("city") or "", url, dept.get("name") or "",
+                         j.get("published_at") or j.get("created_at"), (wp == "remote") if wp else None,
+                         html_to_text(j.get("description") or ""), pay))
+    return jobs
+
+
+def fetch_gem(client, token: str) -> list[dict]:
+    """Gem's job-board API (documented in Gem's help centre)."""
+    jobs = []
+    for j in _items(client.get_json(f"https://api.gem.com/job_board/v0/{token}/job_posts/"), "job_posts", "data"):
+        loc = _named(j.get("location"))
+        lt = str(j.get("location_type") or "").lower()
+        depts = ", ".join(d.get("name", "") for d in j.get("departments") or [] if isinstance(d, dict))
+        jobs.append(_job(j.get("title"), loc.get("name") or "", j.get("absolute_url"), depts, j.get("first_published_at"),
+                         (lt == "remote") if lt else None, j.get("content_plain") or ""))
+    return jobs
+
+
+def fetch_polymer(client, token: str) -> list[dict]:
+    """Polymer's public jobs API (unauthenticated, rate-limited)."""
+    jobs = []
+    for j in _items(client.get_json(f"https://api.polymer.co/v1/hire/organizations/{token}/jobs"), "items", "data", "jobs"):
+        rem = str(j.get("remoteness_pretty") or "").lower()
+        jobs.append(_job(j.get("title"), j.get("display_location") or "", j.get("job_post_url"), "", j.get("published_at"),
+                         ("remote" in rem and "hybrid" not in rem) if rem else None, "", j.get("salary_pretty") or ""))
+    return jobs
+
+
+def jobs_from_jsonld(html: str) -> list[dict]:
+    """schema.org JobPosting data a careers page publishes itself (a fallback when no job board is found)."""
+    jobs: list[dict] = []
+    for block in JSONLD_RE.findall(html or ""):
+        try:
+            data = json.loads(html_lib.unescape(block.strip()))
+        except (ValueError, TypeError):
+            continue
+        stack = [data]
+        while stack:
+            node = stack.pop()
+            if isinstance(node, list):
+                stack.extend(node)
+                continue
+            if not isinstance(node, dict):
+                continue
+            stack.extend(v for k, v in node.items() if k == "@graph" or k == "itemListElement" or k == "item")
+            if "JobPosting" not in _as_list(node.get("@type")) or not node.get("title"):
+                continue
+            addr: dict = next((x["address"] for x in _as_list(node.get("jobLocation"))
+                               if isinstance(x, dict) and isinstance(x.get("address"), dict)), {})
+            place = ", ".join(str(addr.get(k)) for k in ("addressLocality", "addressCountry")
+                              if addr.get(k) and isinstance(addr.get(k), str))
+            remote = True if str(node.get("jobLocationType") or "").upper() == "TELECOMMUTE" else None
+            dept = node.get("occupationalCategory") if isinstance(node.get("occupationalCategory"), str) else ""
+            text = html_to_text(str(node.get("description") or ""))[:4000]
+            jobs.append(_job(_plain(str(node["title"])), place, node.get("url"), dept, node.get("datePosted"), remote, text))
+    return list({(j["title"], j["url"]): j for j in jobs}.values())
+
+
 JOB_FETCHERS = {"greenhouse": fetch_greenhouse, "lever": fetch_lever, "lever_eu": fetch_lever_eu,
-                "ashby": fetch_ashby, "workable": fetch_workable}
+                "ashby": fetch_ashby, "workable": fetch_workable, "personio": fetch_personio,
+                "teamtailor": fetch_teamtailor, "pinpoint": fetch_pinpoint, "gem": fetch_gem, "polymer": fetch_polymer}
 
 # Boards whose public API returns the company's own name, so a guessed board token can be verified
 BOARD_NAME_URLS = {

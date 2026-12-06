@@ -132,6 +132,20 @@ class PoliteClient:
         except (requests.RequestException, OSError):
             return None
 
+    def get_xml(self, url: str, params: dict | None = None, max_bytes: int = 3_000_000) -> str | None:
+        """Fetch an XML job feed from a public API (like get_json: meant for programmatic access). Size-capped."""
+        self._throttle(urlparse(url).netloc)
+        try:
+            r = self.session.get(url, params=params, timeout=self.timeout + 15, stream=True, allow_redirects=True)
+            if r.status_code != 200 or "xml" not in r.headers.get("content-type", "").lower():
+                r.close()
+                return None
+            body = r.raw.read(max_bytes, decode_content=True)
+            r.close()
+            return body.decode("utf-8", errors="replace")
+        except (requests.RequestException, OSError):
+            return None
+
     def post_json(self, url: str, payload: dict, headers: dict | None = None):
         """POST JSON to a public API (web-search providers). Not retried: a POST may cost a paid credit."""
         self._throttle(urlparse(url).netloc)

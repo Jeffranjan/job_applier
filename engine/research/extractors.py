@@ -253,10 +253,17 @@ ATS_PATTERNS = {
     "lever_eu": re.compile(r"jobs\.eu\.lever\.co/([A-Za-z0-9_\-.]+)", re.I),      # separate EU board + API host
     "ashby": re.compile(r"jobs\.ashbyhq\.com/([A-Za-z0-9_\-.%]+)", re.I),
     "workable": re.compile(r"apply\.workable\.com/([A-Za-z0-9_\-]+)", re.I),
+    "personio": re.compile(r"\b([a-z0-9][a-z0-9\-]*)\.jobs\.personio\.(?:de|com)", re.I),
+    "teamtailor": re.compile(r"\b([a-z0-9][a-z0-9\-]*)\.teamtailor\.com", re.I),
+    "pinpoint": re.compile(r"\b([a-z0-9][a-z0-9\-]*)\.pinpointhq\.com", re.I),
+    "gem": re.compile(r"jobs\.gem\.com/([A-Za-z0-9_\-]+)", re.I),
+    "polymer": re.compile(r"jobs\.polymer\.co/([A-Za-z0-9_\-]+)", re.I),
     "smartrecruiters": re.compile(r"(?:jobs|careers)\.smartrecruiters\.com/([A-Za-z0-9_\-]+)", re.I),
     "wellfound": re.compile(r"(?:wellfound|angel)\.co/company/([A-Za-z0-9_\-]+)/jobs", re.I),
 }
-_ATS_NOISE = {"embed", "js", "jobs", "job", "j", "api", "v1", "careers", "static", "assets"}   # j = Workable job link
+# j = a Workable job link; www/app/cdn/scripts… = the ATS's own hosts, not a company's board
+_ATS_NOISE = {"embed", "js", "jobs", "job", "j", "api", "v1", "careers", "static", "assets", "www", "app", "cdn", "scripts",
+              "help", "support", "developers", "status"}
 
 
 _HIRING_LINE = re.compile(r"^\s*Hiring:\s*(https://\S+)\s*$", re.I | re.M)

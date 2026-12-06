@@ -12,7 +12,14 @@ from urllib.parse import urlparse
 
 from engine.research import extractors as ex
 from engine.research import signals
-from engine.research.enrichers import BOARD_NAME_URLS, JOB_FETCHERS, github_org, relevant_jobs, wikidata_lookup
+from engine.research.enrichers import (
+    BOARD_NAME_URLS,
+    JOB_FETCHERS,
+    github_org,
+    jobs_from_jsonld,
+    relevant_jobs,
+    wikidata_lookup,
+)
 
 PAGE_PRIORITY = ("team", "about", "product", "pricing", "careers", "contact", "customers", "press")
 MAX_SITE_FOUNDERS = 4
@@ -154,6 +161,7 @@ def research_company(company: dict, client, cfg) -> dict:
     products: list[dict] = []
     features: list[str] = []
     pricing: dict = {}
+    site_jobs: list[dict] = []               # schema.org JobPosting on the careers page (fallback)
     if not home:
         page_urls = {}
     for url, html, kind in pages:
@@ -177,6 +185,8 @@ def research_company(company: dict, client, cfg) -> dict:
             profile["socials"].setdefault(k, v)
         for k, v in ex.detect_ats(html).items():
             profile["job_boards"].setdefault(k, v)
+        if kind == "careers":
+            site_jobs.extend(jobs_from_jsonld(html))
         org = ex.extract_jsonld_org(html)
         for k, v in org.items():
             jsonld.setdefault(k, v)
@@ -250,6 +260,11 @@ def research_company(company: dict, client, cfg) -> dict:
         for j in jobs:
             j["board"] = board
         profile["jobs"].extend(jobs)
+    if not profile["jobs"] and site_jobs:
+        for j in site_jobs:
+            j["board"] = "website"
+        profile["jobs"].extend(site_jobs)
+        profile["job_board_found_by"] = profile.get("job_board_found_by") or "careers page (schema.org)"
     # Jobs already seen on Wellfound / remote boards count too (deduped by URL)
     known = {j.get("url") for j in profile["jobs"]}
     profile["jobs"].extend(j for j in profile["listed_jobs"] if j.get("url") not in known)
@@ -260,6 +275,8 @@ def research_company(company: dict, client, cfg) -> dict:
         profile["socials"].setdefault("wellfound", info["wellfound_url"])
     if info.get("team_size") and not profile.get("employees"):
         profile["employees"] = info["team_size"]
+    for e in info.get("hn_post_emails") or []:
+        emails.setdefault(str(e).lower(), "hn hiring post")
     for e in info.get("listing_emails") or []:
         emails.setdefault(str(e).lower(), "job listing")
 

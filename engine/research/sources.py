@@ -2,17 +2,27 @@
 engine/research/sources.py
 Where companies come from:
   • YC open dataset (yc-oss, open-source JSON published on GitHub Pages, updated daily)
+  • Remote In Tech (remoteintech.company): ~900 remote-friendly tech companies, one public page
+  • Awesome-OSS-Companies (Cossmology): ~1,200 commercial open-source companies (CC BY-NC: personal use only)
+  • Techstars' public job board: the company sitemap it publishes (names only; websites are resolved later)
   • Your own list of domains (--domain / --domains-file)
+List sources say who exists, not who is hiring: every company still goes through the job-board check.
 """
 
 from __future__ import annotations
 
+import html as html_lib
+import json
 import re
 from pathlib import Path
 from urllib.parse import urlparse
 
 YC_HIRING_URL = "https://yc-oss.github.io/api/companies/hiring.json"
 YC_ALL_URL = "https://yc-oss.github.io/api/companies/all.json"
+REMOTEINTECH_URL = "https://remoteintech.company/companies/"
+OSS_COMPANIES_URL = "https://raw.githubusercontent.com/Chinstrap-Community/Awesome-OSS-Companies/main/docs/index.html"
+TECHSTARS_SITEMAP = "https://jobs.techstars.com/sitemap_companies.xml"
+LIST_SOURCES = ("remoteintech", "oss", "techstars")
 
 
 def normalize_domain(value: str) -> str:
@@ -136,14 +146,97 @@ def board_companies(sources: list[str], keywords: list[str] | None = None,
         if not j.get("company") or j.get("eligible") is False:
             continue
         src = (j.get("source") or "board").lower().replace(" ", "")
+        # An address in the company's own post in this month's HN "Who is hiring?" thread is an explicit
+        # invitation (posters must be "committed to replying to applicants"): keep where it came from.
+        email_key = "hn_post_emails" if src == "hnhiring" else "listing_emails"
         rows.append({
             "name": j["company"], "source": src,
             "job": _board_job(j.get("title"), j.get("apply_url"), src, j.get("location"), j.get("salary"),
                               True, j.get("min_exp")),
             "links": [j.get("apply_url")],
-            "info": {"remote_eligible": j.get("eligible"), "listing_emails": list(j.get("emails") or [])},
+            "info": {"remote_eligible": j.get("eligible"), email_key: list(j.get("emails") or [])},
         })
     return group_by_company(rows)
+
+
+def _listed(name: str, url: str, source: str, **info) -> dict | None:
+    domain = normalize_domain(url)
+    if not name or not domain or domain.endswith(("github.com", "github.io", "gitlab.com")):
+        return None
+    return {"domain": domain, "name": name, "website": f"https://{domain}", "source": source, "sources": [source],
+            "board_info": {k: v for k, v in info.items() if v}}
+
+
+_RIT_CARD = re.compile(r'<div data-region="([^"]*)" data-name="[^"]*" class="company-item">(.*?)</article>', re.S)
+
+
+def _region_ok(region: str, regions: list[str]) -> bool:
+    """Remote In Tech regions (worldwide, europe, americas-europe…) against your CI_REGIONS."""
+    words = {r.lower() for r in regions} - {"remote", "anywhere"}
+    words |= {"asia"} if "india" in words else set()
+    return not words or "worldwide" in region or any(w in region for w in words)
+
+
+def remoteintech_companies(client, regions: list[str] | None = None) -> list[dict]:
+    """Remote In Tech's company directory: one public page (robots.txt allows it) with name, region and site."""
+    got = client.get_page(REMOTEINTECH_URL)
+    out = []
+    for region, card in _RIT_CARD.findall(got[1] if got else ""):
+        name = re.search(r'company-card__name"><a [^>]*>(.*?)</a>', card, re.S)
+        site = re.search(r'company-card__website"><a href="([^"]+)"', card)
+        if not (name and site) or not _region_ok(region, regions or []):
+            continue
+        c = _listed(html_lib.unescape(name.group(1)).strip(), site.group(1), "remoteintech",
+                    region=region.replace("-", " & "), careers_hint=site.group(1))
+        if c:
+            out.append(c)
+    return out
+
+
+def oss_companies(client, keywords: list[str] | None = None) -> list[dict]:
+    """Awesome-OSS-Companies: the data list embedded in its generated index page (one file on GitHub)."""
+    raw = client.get_text(OSS_COMPANIES_URL, max_bytes=3_000_000) or ""
+    start = raw.find("const COMPANIES = [")
+    try:
+        data, _ = json.JSONDecoder().raw_decode(raw, start + len("const COMPANIES = ")) if start >= 0 else ([], 0)
+    except ValueError:
+        data = []
+    out = []
+    for c in data if isinstance(data, list) else []:
+        if not isinstance(c, dict):
+            continue
+        tags = [c.get("category") or "", *(c.get("tech_tags") or [])]
+        matched = _matches({"tags": tags, "one_liner": c.get("description") or ""}, keywords) if keywords else []
+        if keywords and not matched:
+            continue
+        item = _listed(str(c.get("name") or "").strip(), c.get("website_url") or "", "oss",
+                       pitch=c.get("description"), open_source_repo=c.get("oss_url"), category=c.get("category"))
+        if item:
+            item["matched_keywords"] = matched
+            out.append(item)
+    out.sort(key=lambda x: -len(x["matched_keywords"]))
+    return out
+
+
+_UUID_TAIL = re.compile(r"(?:-\d+)?-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+
+
+def techstars_companies(client) -> list[dict]:
+    """Company names from the sitemap Techstars' job board publishes (robots.txt allows it, 1 request/second).
+    Websites are found by the resolver; the board's undocumented JSON is never used."""
+    if hasattr(client, "allowed") and not client.allowed(TECHSTARS_SITEMAP):
+        return []
+    xml = client.get_xml(TECHSTARS_SITEMAP) or ""
+    out, seen = [], set()
+    for slug in re.findall(r"<loc>https://jobs\.techstars\.com/companies/([^<]+)</loc>", xml):
+        slug = slug.strip().strip("/")
+        name = " ".join(w.capitalize() for w in _UUID_TAIL.sub("", slug).split("-") if w)
+        if name and name.lower() not in seen:
+            seen.add(name.lower())
+            out.append({"name": name, "domain": "", "website": "", "source": "techstars", "sources": ["techstars"],
+                        "listed_jobs": [], "links": [],
+                        "board_info": {"techstars_url": f"https://jobs.techstars.com/companies/{slug}"}})
+    return out
 
 
 def domain_companies(domains: list[str], domains_file: str | None = None) -> list[dict]:

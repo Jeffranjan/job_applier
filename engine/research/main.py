@@ -44,11 +44,17 @@ from engine.research.polite_client import PoliteClient
 from engine.research.research import research_company
 from engine.research.resolver import DomainResolver, norm_name
 from engine.research.sources import (
+    LIST_SOURCES,
     board_companies,
     domain_companies,
+    oss_companies,
+    remoteintech_companies,
+    techstars_companies,
     wellfound_companies,
     yc_companies,
 )
+
+SOURCE_CHOICES = ["yc", "wellfound", "boards", *LIST_SOURCES, "all"]
 
 log = get_logger(__name__)
 
@@ -194,7 +200,7 @@ def _merge(groups: list[list[dict]]) -> list[dict]:
 
 def collect_companies(client, db, args) -> list[dict]:
     want = Config.SOURCE
-    use = {"yc", "wellfound", "boards"} if want == "all" else {want}
+    use = {"yc", "wellfound", "boards", *LIST_SOURCES} if want == "all" else {want}
     groups = []
     if "yc" in use:
         log.info("")
@@ -202,6 +208,16 @@ def collect_companies(client, db, args) -> list[dict]:
         yc = yc_companies(client, Config.COMPANY_KEYWORDS, Config.REGIONS, Config.ONLY_HIRING, Config.MAX_TEAM_SIZE)
         log.info(f"[Company Intel]   YC: {len(yc)} companies match your keywords/regions")
         groups.append(yc)
+    # Company lists (who exists, not who is hiring): research checks each one's job board afterwards
+    for name, label, load in (
+        ("remoteintech", "Remote In Tech (remote-friendly companies)", lambda: remoteintech_companies(client, Config.REGIONS)),
+        ("oss", "Awesome-OSS-Companies (commercial open source)", lambda: oss_companies(client, Config.COMPANY_KEYWORDS)),
+        ("techstars", "Techstars job board (company sitemap)", lambda: techstars_companies(client)),
+    ):
+        if name in use:
+            found = load()
+            log.info(f"[Company Intel]   {label}: {len(found)} companies")
+            groups.append(found)
     hiring_groups = []
     if "wellfound" in use:
         wf = wellfound_companies(db.client[Config.MONGO_DB]["wf_scraped_jobs"])
@@ -366,8 +382,9 @@ def run_pipeline(args=None):
             profiles.append({
                 "name": c["name"], "domain": "", "website": "", "sources": c.get("sources") or [c.get("source")],
                 "description": info.get("pitch"), "employees": info.get("team_size"), "domain_resolved_by": "not-found",
-                "emails": [{"email": e, "type": "external", "found_on": "job listing", "mx_valid": None}
-                           for e in info.get("listing_emails") or []],
+                "emails": [{"email": e, "type": "external", "found_on": src, "mx_valid": None}
+                           for key, src in (("hn_post_emails", "hn hiring post"), ("listing_emails", "job listing"))
+                           for e in info.get(key) or []],
                 "socials": {"wellfound": info["wellfound_url"]} if info.get("wellfound_url") else {},
                 "founders": [], "funding": {}, "jobs": c.get("listed_jobs", []), "relevant_jobs": rel,
                 "job_boards": {}, "careers_url": None, "yc": None,
@@ -397,8 +414,9 @@ def run_pipeline(args=None):
 def parse_args(argv=None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Company Intel — startup, founder, email & job research")
     p.add_argument("--profile", type=str, default=None)
-    p.add_argument("--source", choices=["yc", "wellfound", "boards", "all"], default=None,
-                   help="Where companies come from (default: CI_SOURCE, normally yc)")
+    p.add_argument("--source", choices=SOURCE_CHOICES, default=None,
+                   help="Where companies come from (default: CI_SOURCE, normally yc): yc, wellfound, boards, "
+                        "remoteintech, oss (open-source companies), techstars, or all")
     p.add_argument("--sources", type=str, default=None,
                    help="Boards for --source boards/all, e.g. himalayas,weworkremotely")
     p.add_argument("--domain", action="append", help="Research this company domain (repeatable)")

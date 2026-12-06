@@ -45,7 +45,7 @@ BODY_WORDS = (60, 220)     # the prompt asks for 80-150; this is the accepted ra
 _FAKE_REPLY_RE = re.compile(r"^\s*(re|fwd?|aw|wg)\s*:", re.I)
 
 
-_PROVENANCE_RE = re.compile(r"^I found this address on [^.\n]{3,40}\.\s*", re.M)
+_PROVENANCE_RE = re.compile(r"^I found this address on [^.\n]{3,50}\.\s*", re.M)
 
 
 _PAGE_KINDS = (("careers", ("career", "jobs", "join", "hiring", "work-with-us", "open-roles", "positions")),
@@ -62,6 +62,8 @@ def provenance_line(found_on: str | None) -> str:
         return ""
     if src == "job listing":
         where = "your job listing"
+    elif src == "hn hiring post":
+        where = "your Hacker News hiring post"
     elif src.startswith("http"):
         from urllib.parse import urlparse
         path = urlparse(src).path.lower()

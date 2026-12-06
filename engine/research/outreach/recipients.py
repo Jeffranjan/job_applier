@@ -32,7 +32,7 @@ EMAIL_SAFE_RE = re.compile(r"^[a-z0-9._%+\-]{1,64}@[a-z0-9.\-]{1,190}\.[a-z]{2,2
 NEVER_FROM = ("github",)
 
 
-INVITED_FROM = ("job listing",)
+INVITED_FROM = ("hn hiring post", "job listing")
 
 
 def _letters(s: str) -> str:

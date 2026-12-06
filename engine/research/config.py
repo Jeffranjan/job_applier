@@ -35,7 +35,7 @@ DEFAULT_BOARDS = "himalayas,weworkremotely,remotive,jobicy,remoteok,workingnomad
 
 class CompanyIntelConfig:
     PROFILE_NAME: str = "default"
-    SOURCE: str = "yc"                      # yc | domains
+    SOURCE: str = "yc"                      # yc | wellfound | boards | remoteintech | oss | techstars | all
     COMPANY_KEYWORDS: list[str] = []
     REGIONS: list[str] = []                 # e.g. Remote, India (YC "regions")
     MAX_TEAM_SIZE: int = 0                  # 0 = any
@@ -135,7 +135,7 @@ class CompanyIntelConfig:
         log.info(f"  Source           : {cls.SOURCE}")
         if cls.SOURCE in ("boards", "all"):
             log.info(f"  Job boards       : {', '.join(cls.BOARDS)}")
-        if cls.SOURCE in ("yc", "all"):
+        if cls.SOURCE in ("yc", "oss", "remoteintech", "all"):
             log.info(f"  Company keywords : {', '.join(cls.COMPANY_KEYWORDS[:8])}{'…' if len(cls.COMPANY_KEYWORDS) > 8 else ''}")
             log.info(f"  Regions          : {', '.join(cls.REGIONS) or 'any'}")
             log.info(f"  Hiring only      : {cls.ONLY_HIRING} | Max team size: {cls.MAX_TEAM_SIZE or 'any'}")
