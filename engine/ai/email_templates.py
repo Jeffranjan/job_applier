@@ -1,48 +1,23 @@
 """
 engine/ai/email_templates.py
-Template emails and subjects for when no AI provider answers or an AI draft fails a check, and the candidate
-track detection (DevOps/Cloud, data analyst, account manager…) that the AI writer shares.
+Template emails and subjects for when no AI provider answers or an AI draft fails a check.
+
+Your own wording lives in YOUR profile folder, never in this code: profiles/<name>/email_templates.json
+(gitignored; see profiles/_template/email_templates.example.json). If that file is missing or invalid, the
+generic templates below are used. The same file can give the AI a tone guide per kind of opening.
 
 Do NOT add a sign-off or name at the end of a template: SMTPHandler.attach_signature() strips closings and
 appends the verified signature.
 """
 
+import json
+import os
 import random
 
-from engine.core.config import Config
+from engine.core.config import PROFILES_DIR, Config
+from engine.core.log import get_logger
 
-
-def detect_profile_track(post_text: str = "") -> str:
-    """
-    Detect whether post is targeting:
-    - 'data_analyst' (Data Analyst, Business Analyst, BI, Analytics, Python/SQL/PowerBI)
-    - 'account_manager' (Key Account Manager, Account Manager, Customer Support/Success, E-Commerce, CRM)
-    - 'general' (Standard profile / DevOps / other)
-    """
-    if not post_text:
-        return "general"
-    low = post_text.lower()
-    da_keywords = (
-        "data analyst", "data analysis", "business analyst", "business analysis",
-        "business intelligence", "bi analyst", "analytics", "power bi", "powerbi",
-        "sql", "python", "pandas", "numpy", "kpi dashboard", "tableau", "eda",
-        "reporting analyst", "mis analyst", "dashboard", "data model"
-    )
-    da_score = sum(1 for kw in da_keywords if kw in low)
-
-    kam_keywords = (
-        "account manager", "key account", "customer support", "customer success",
-        "customer service", "process advisor", "client relations", "crm", "sla",
-        "csat", "e-commerce", "ecommerce", "marketplace", "flipkart", "shopsy",
-        "vendor onboarding", "seller onboarding", "gmv", "odr"
-    )
-    kam_score = sum(1 for kw in kam_keywords if kw in low)
-
-    if da_score > kam_score:
-        return "data_analyst"
-    elif kam_score > da_score:
-        return "account_manager"
-    return "general"
+log = get_logger(__name__)
 
 
 # Software Engineer + Cloud/DevOps style (spam-clean)
@@ -75,44 +50,6 @@ I came across your opening for the {role} role and would love to be considered.
 Over the past {experience}, I have combined software engineering with cloud and DevOps automation across {top_skills}. My work centers on building maintainable services, containerizing workloads, managing cloud infrastructure as code, and keeping production systems highly available and secure.
 
 Please find my updated resume attached for review. I look forward to connecting and discussing how I can contribute to your engineering milestones.""",
-]
-
-
-# Track 1: Data Analyst & Business Analyst
-_ANALYST_DA_BODIES = [
-    """Hi there,
-
-I came across your post regarding the Data / Business Analyst opportunity and would like to express my strong interest.
-
-As a B.Tech graduate with 2+ years of hands-on experience across business operations and analytics, I specialize in translating complex operational and transactional datasets into actionable business intelligence. My core technical strengths include Python (Pandas, NumPy), SQL for multi-table queries and data modeling, Power BI (custom DAX measures and interactive KPI dashboards), and Advanced Excel (Power Query, XLOOKUP, Pivot Tables). In previous roles, I audited daily performance dashboards, conducted exploratory data analysis (EDA), and identified revenue leakages to drive commercial growth.
-
-Please find my updated resume attached for your review. I would welcome the opportunity to discuss how my analytical rigor and problem-solving mindset can contribute to your team.""",
-    """Hello,
-
-Your post regarding the Data / Business Analytics role caught my attention — the requirements align directly with my background in data manipulation, KPI dashboarding, and business intelligence.
-
-Over the past 2 years, I have leveraged Python, SQL, Power BI, and Advanced Excel to analyze daily marketplace metrics, build automated reporting pipelines, and surface actionable insights that optimize conversion and performance. Combining an engineering problem-solving foundation with commercial acumen, I focus on turning raw numbers into strategic clarity.
-
-My single-page resume is attached, and I would be glad to connect for a brief conversation.""",
-]
-
-
-# Track 2: Key Account Manager & Customer Support / Operations
-_ANALYST_KAM_BODIES = [
-    """Hi there,
-
-I came across your post regarding the Key Account Management / Client Operations opportunity and would like to express my strong interest.
-
-With 2+ years of cross-functional experience directing key account portfolios across e-commerce marketplaces and managing enterprise client relationships, I have consistently driven measurable improvements in GMV growth, pricing optimization, Order Defect Rate (ODR) reduction, and SLA/CSAT excellence. I collaborate smoothly across Category, Finance, Supply Chain, and Support teams to eliminate operational bottlenecks and elevate customer satisfaction.
-
-Please find my updated resume attached for your review. I would love the chance to connect and discuss how I can contribute to your team's operational and growth goals.""",
-    """Hello,
-
-Your hiring post caught my attention — the responsibilities outlined align closely with my 2+ years of experience across E-Commerce Key Account Management, Enterprise CRM, and Multi-Channel Customer Support.
-
-In my recent roles managing seller and client portfolios, I audited daily sales performance, accelerated GMV growth through targeted promotions and pricing optimization, and maintained strict SLA compliance while sustaining top-tier CSAT scores. I take strong ownership of account health, partner onboarding, and cross-departmental coordination.
-
-My resume is attached, and I look forward to the possibility of discussing how I can add value to your team.""",
 ]
 
 
@@ -151,13 +88,105 @@ def _clean_company_for_subject(company: str) -> str:
     return c
 
 
+# ── Your own templates (profiles/<name>/email_templates.json) ───────────────────────────────
+_CACHE: dict[str, dict | None] = {}
+
+
+def _valid(data) -> dict | None:
+    """Keep only tracks that have at least one body; None when nothing usable is in the file."""
+    if not isinstance(data, dict) or not isinstance(data.get("tracks"), dict):
+        return None
+    tracks = {k: v for k, v in data["tracks"].items()
+              if isinstance(v, dict) and isinstance(v.get("bodies"), list) and any(isinstance(b, str) and b.strip() for b in v["bodies"])}
+    if not tracks:
+        return None
+    default = data.get("default_track") if data.get("default_track") in tracks else next(iter(tracks))
+    return {**data, "tracks": tracks, "default_track": default}
+
+
+def profile_templates() -> dict | None:
+    """This profile's templates, or None (then the generic ones are used). Read once per profile."""
+    name = os.path.basename(Config.PROFILE_NAME or "")
+    if name in _CACHE:
+        return _CACHE[name]
+    path = os.path.join(PROFILES_DIR, name, "email_templates.json")
+    loaded = None
+    if name and os.path.isfile(path):
+        try:
+            with open(path, encoding="utf-8") as f:
+                loaded = _valid(json.load(f))
+        except (OSError, ValueError):
+            loaded = None
+        if loaded is None:
+            log.warning(f"[Email] profiles/{name}/email_templates.json is missing bodies or not valid JSON: using the generic templates")
+    _CACHE[name] = loaded
+    return loaded
+
+
+def _hit(words, text: str) -> bool:
+    return any(w.lower() in text for w in words or [])
+
+
+def detect_track(post_text: str, tpl: dict) -> str:
+    """The track whose keywords appear most in the post; ties and no match fall back to default_track."""
+    low = (post_text or "").lower()
+    scores = {k: sum(1 for w in v.get("keywords") or [] if w.lower() in low) for k, v in tpl["tracks"].items()}
+    best = max(scores.values(), default=0)
+    winners = [k for k, s in scores.items() if s == best and s > 0]
+    return winners[0] if len(winners) == 1 else tpl["default_track"]
+
+
+def _fields(track: dict, company: str = "") -> dict[str, str]:
+    exp = (Config.YOUR_EXPERIENCE or "").strip()
+    return {"name": (Config.YOUR_NAME or "Candidate").strip(), "exp": exp[:1].lower() + exp[1:],
+            "title": str(track.get("title") or _short_role()), "company": company}
+
+
+def _fill(text: str, fields: dict[str, str]) -> str | None:
+    try:
+        return text.format(**fields)
+    except (KeyError, IndexError, ValueError):
+        return None          # a typo in your file must never break sending: that line is skipped
+
+
+def ai_guidance(post_text: str = "") -> str:
+    """Your tone guide for the AI, for this kind of opening ("" when you have none)."""
+    tpl = profile_templates()
+    if not tpl:
+        return ""
+    return str(tpl["tracks"][detect_track(post_text, tpl)].get("ai_guidance") or "")
+
+
+def _profile_body(post_text: str, tpl: dict) -> str | None:
+    track = tpl["tracks"][detect_track(post_text, tpl)]
+    bodies = [b for b in (_fill(x, _fields(track)) for x in track["bodies"] if isinstance(x, str)) if b and b.strip()]
+    if not bodies:
+        return None
+    body = random.choice(bodies)
+    line = str(tpl.get("timezone_line") or "").strip()
+    if line and _hit(tpl.get("timezone_triggers"), (post_text or "").lower()):
+        head, _, last = body.rpartition("\n\n")           # before the closing paragraph
+        body = f"{head}\n\n{line}\n\n{last}" if head else f"{line}\n\n{body}"
+    return body
+
+
+def _profile_subject(company: str, post_text: str, tpl: dict) -> str | None:
+    track = tpl["tracks"][detect_track(post_text, tpl)]
+    clean_co = _clean_company_for_subject(company)
+    remote = _hit(tpl.get("remote_triggers"), (post_text or "").lower())
+    pool = (track.get("subjects_remote") if remote and track.get("subjects_remote") else track.get("subjects")) or []
+    pool = [*pool, *((track.get("subjects_company") or []) if clean_co else [])]
+    filled = [s for s in (_fill(x, _fields(track, clean_co)) for x in pool if isinstance(x, str)) if s and s.strip()]
+    return random.choice(filled)[:85] if filled else None
+
+
 def fallback_email_body(post_text: str = "") -> str:
-    """Pick a random spam-clean fallback template tailored to the active profile & post."""
-    if Config.PROFILE_NAME in ("sakshi", "analyst", "business_analyst"):
-        track = detect_profile_track(post_text)
-        if track == "account_manager":
-            return random.choice(_ANALYST_KAM_BODIES)
-        return random.choice(_ANALYST_DA_BODIES)
+    """Pick a random spam-clean fallback: your profile's own template if it has one, else a generic one."""
+    tpl = profile_templates()
+    if tpl:
+        body = _profile_body(post_text, tpl)
+        if body:
+            return body
 
     template = random.choice(_FALLBACK_BODIES)
     value_line = f"{Config.YOUR_VALUE_PROPOSITION.strip()} " if Config.YOUR_VALUE_PROPOSITION.strip() else ""
@@ -204,27 +233,11 @@ def fallback_subject(company: str = "", post_text: str = "") -> str:
     clean_co = _clean_company_for_subject(company)
     short_role = _short_role()
 
-    if Config.PROFILE_NAME in ("sakshi", "analyst", "business_analyst"):
-        cand_name = (Config.YOUR_NAME or "Candidate").strip()
-        track = detect_profile_track(post_text)
-        if track == "account_manager":
-            kam_subjects = [
-                f"Application: Key Account Manager — {cand_name}",
-                f"Application: Customer Success / Operations — {cand_name}",
-                f"Key Account Manager Role — {cand_name} (Resume Attached)",
-            ]
-            if clean_co:
-                kam_subjects.append(f"Account Manager Role at {clean_co} — {cand_name}")
-            return random.choice(kam_subjects)[:85]
-        else:
-            da_subjects = [
-                f"Application: Data / Business Analyst — {cand_name} (SQL, Power BI)",
-                f"Data Analyst Role — {cand_name} (Python, SQL, Power BI)",
-                f"Application: Business Analyst — {cand_name}",
-            ]
-            if clean_co:
-                da_subjects.append(f"Data Analyst Role at {clean_co} — {cand_name}")
-            return random.choice(da_subjects)[:85]
+    tpl = profile_templates()
+    if tpl:
+        subject = _profile_subject(company, post_text, tpl)
+        if subject:
+            return subject
 
     skills_list = _top_skills(3, post_text)
     has_two_skills = len(skills_list) >= 2
