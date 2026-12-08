@@ -55,6 +55,8 @@ ENV VIRTUAL_ENV=/opt/venv \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PYTHONIOENCODING=utf-8 \
+    # The code is not pip-installed in the image: scripts like scripts/linkedin_login.py import it from /app
+    PYTHONPATH=/app \
     # Browsers ship with the base image
     PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
     # Never wait for manual logins / keyboard input inside the container
@@ -77,9 +79,9 @@ COPY --chown=pwuser:pwuser docker/entrypoint.sh /usr/local/bin/entrypoint.sh
 # Normalise line endings (Windows checkouts) and prepare writable mount points for the non-root user
 RUN sed -i 's/\r$//' /usr/local/bin/entrypoint.sh \
  && chmod 0755 /usr/local/bin/entrypoint.sh \
- && mkdir -p /app/session /app/exports /app/profiles /app/assets \
+ && mkdir -p /app/session /app/exports /app/logs /app/profiles /app/assets \
              /data/chrome-profiles /data/sessions/wellfound /data/sessions/naukri \
- && chown -R pwuser:pwuser /app/session /app/exports /data \
+ && chown -R pwuser:pwuser /app/session /app/exports /app/logs /data \
  && python -m compileall -q /app
 
 # Least privilege: the Playwright image ships an unprivileged 'pwuser' (uid 1001)

@@ -3,8 +3,8 @@ from unittest.mock import Mock
 
 from playwright.sync_api import Error as PlaywrightError
 
-from scraper import session_manager as linkedin
-from wellfound.session import session_manager as wellfound
+from personal.linkedin.scraper import session_manager as linkedin
+from personal.wellfound.session import session_manager as wellfound
 
 
 def _tab(url, *, live_url=None):
@@ -43,7 +43,7 @@ def test_wellfound_named_sessions_use_their_own_cookie_files(tmp_path, monkeypat
     assert named_file != default_file
     assert not named_file.exists()
 
-    from wellfound.config import WellfoundConfig
+    from personal.wellfound.config import WellfoundConfig
 
     monkeypatch.setattr(WellfoundConfig, "PROFILE_NAME", "example")
     monkeypatch.setattr(WellfoundConfig, "EMAIL", "")
@@ -68,11 +68,9 @@ def test_wellfound_jobs_tab_and_visible_browser_fallback(monkeypatch):
 
 
 def test_wellfound_dry_run_never_constructs_mailer(monkeypatch):
-    import wellfound.main as pipeline
-    from config import Config
-
-    monkeypatch.setattr(Config, "load", Mock())
-    monkeypatch.setattr(Config, "PROFILE_NAME", "default")
+    import personal.wellfound.main as pipeline
+    monkeypatch.setattr(pipeline.Config, "load", Mock())
+    monkeypatch.setattr(pipeline.Config, "PROFILE_NAME", "default")
     monkeypatch.setattr(pipeline.Config, "validate", Mock(return_value=True))
     monkeypatch.setattr(pipeline.Config, "SCRAPE_MODE", False)
     monkeypatch.setattr(pipeline.Config, "AUTO_APPLY", False)

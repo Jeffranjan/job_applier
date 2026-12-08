@@ -8,10 +8,12 @@ import dns.resolver
 import pytest
 import requests
 
-from ai import llm_handler as llm
-from config import Config
-from mailer import email_verifier as verifier
-from mailer.smtp_handler import SMTPHandler
+from engine.ai import email_templates, router
+from engine.ai.providers import gemini as gemini_provider
+from engine.ai.providers import transport
+from engine.core.config import Config
+from engine.mail import email_verifier as verifier
+from engine.mail.smtp_handler import SMTPHandler
 
 
 @pytest.fixture
@@ -19,10 +21,10 @@ def gemini(monkeypatch):
     monkeypatch.setattr(Config, "GEMINI_API_KEY", "test-key")
     monkeypatch.setattr(Config, "GEMINI_MODEL", "gemini-flash-lite-latest")
     monkeypatch.setattr(Config, "GEMINI_BACKUP_MODEL", "gemini-3.1-flash-lite")
-    monkeypatch.setattr(llm, "_GEMINI_STATE", llm._ProviderRateState("Gemini", 0))
-    monkeypatch.setattr(llm, "_GEMINI_BACKUP_STATE", llm._ProviderRateState("Gemini", 0))
+    monkeypatch.setattr(gemini_provider, "STATE", transport.ProviderRateState("Gemini", 0))
+    monkeypatch.setattr(gemini_provider, "BACKUP_STATE", transport.ProviderRateState("Gemini", 0))
     sleep = Mock()
-    monkeypatch.setattr(llm.time, "sleep", sleep)
+    monkeypatch.setattr(transport.time, "sleep", sleep)
     return sleep
 
 
@@ -37,10 +39,11 @@ def test_gemini_retries_503_then_uses_backup(gemini, monkeypatch):
     busy = _response(503, {})
     ok = _response(200, {"candidates": [{"content": {"parts": [{"thought": True, "text": "reasoning"}, {"text": "draft"}]}}]})
     post = Mock(side_effect=[busy, busy, ok])
-    monkeypatch.setattr(llm._SESSION, "post", post)
+    monkeypatch.setattr(transport.SESSION, "post", post)
     monkeypatch.setattr(Config, "GEMINI_DRAFT_MAX_OUTPUT_TOKENS", 1000)
 
-    assert llm._call_provider("gemini", "prompt", 600, 0.7, outreach=True) == "draft"
+    monkeypatch.setattr(Config, "AI_PROVIDERS", ["gemini"])
+    assert router.generate_with_provider("prompt", 600, 0.7, purpose="email") == ("draft", "gemini")
     endpoints = [call.args[0].rsplit("/", 1)[1] for call in post.call_args_list]
     assert endpoints == [
         "gemini-flash-lite-latest:generateContent",
@@ -50,20 +53,21 @@ def test_gemini_retries_503_then_uses_backup(gemini, monkeypatch):
     assert all(call.kwargs["json"]["generationConfig"]["maxOutputTokens"] == 1000 for call in post.call_args_list)
     assert post.call_args.kwargs["json"]["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "minimal"}
     gemini.assert_called_once_with(1.5)
-    assert not llm._GEMINI_STATE.circuit_open
+    assert not gemini_provider.STATE.circuit_open
 
 
 def test_daily_quota_opens_each_model_circuit_without_retry(gemini, monkeypatch):
     quota = _response(429, {"error": {"details": [{"quotaId": "GenerateRequestsPerDayPerModel"}]}})
     post = Mock(side_effect=[quota, quota])
-    monkeypatch.setattr(llm._SESSION, "post", post)
+    monkeypatch.setattr(transport.SESSION, "post", post)
     monkeypatch.setattr(Config, "AI_PROVIDER", "gemini")
     monkeypatch.setattr(Config, "AI_FALLBACK_PROVIDER", "ollama")
     monkeypatch.setattr(Config, "GROK_API_KEY", "")
-    monkeypatch.setattr(llm, "_call_ollama", Mock(return_value="local draft"))
+    monkeypatch.setattr(Config, "AI_PROVIDERS", ["gemini", "ollama"])
+    monkeypatch.setitem(router.PROVIDER_CALLS, "ollama", Mock(return_value="local draft"))
 
-    assert llm._generate_text("first", 600, 0.7) == ("local draft", "ollama")
-    assert llm._generate_text("second", 600, 0.7) == ("local draft", "ollama")
+    assert router.generate_with_provider("first", 600, 0.7) == ("local draft", "ollama")
+    assert router.generate_with_provider("second", 600, 0.7) == ("local draft", "ollama")
     assert post.call_count == 2
     gemini.assert_not_called()
 
@@ -73,7 +77,7 @@ def test_full_stack_template_uses_profile_experience_and_skills(monkeypatch):
     monkeypatch.setattr(Config, "YOUR_ROLE", "Full Stack Developer")
     monkeypatch.setattr(Config, "YOUR_EXPERIENCE", "2+ years")
     monkeypatch.setattr(Config, "YOUR_SKILLS", "React, TypeScript")
-    body = llm._fallback_email_body()
+    body = email_templates.fallback_email_body()
     assert all(value in body for value in ("2+ years", "React", "TypeScript", "Full Stack Developer"))
 
 
@@ -152,6 +156,7 @@ def test_batch_drafts_one_at_a_time_and_stops_on_auth_error(monkeypatch):
 def test_smtp_acceptance_is_recorded_even_if_quit_disconnects(monkeypatch):
     registry = Mock()
     registry.already_sent.return_value = False
+    registry.blocked.return_value = None
     mailer = SMTPHandler.__new__(SMTPHandler)
     mailer.registry = registry
     mailer.source = "linkedin"
