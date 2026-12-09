@@ -36,6 +36,46 @@ python -m engine.research.main --help
 - `--k8s` is always opt-in. Without it, nothing Kubernetes-specific (queries, strict filter, "immediate joiner" line) is applied.
 - Output is UTF-8 on every system, so `python main.py ... > run.log` works on Windows too.
 
+## 🔗 Apply links from your LinkedIn posts
+
+Hiring posts often give a link instead of an email: a job on the company's job board, a Google Form, a careers page. `--apply-links` turns those into a checked to-do list. It reads the posts your LinkedIn runs already saved. The LinkedIn run itself is unchanged, and no browser or LinkedIn login is used.
+
+```bash
+python main.py --profile devops --apply-links              # collect + check 40 links + CSV
+python main.py --profile devops --apply-links --open       # …and open the top 10 in your browser
+python main.py --profile devops --applied https://boards.greenhouse.io/acme/jobs/4001   # done: leaves the list
+python main.py --profile devops --skip-link https://forms.gle/AbC123                    # not interested
+```
+
+1. **Collect.** Every link in your saved posts that match your profile is collected, using the same relevance filter as the email flow. Each link is labelled by type: job board (Greenhouse, Lever, Ashby, Workable, Keka, Workday…), form (Google Forms, Typeform, Tally, Microsoft / Zoho forms), careers page, job portal (Naukri, Indeed, Wellfound…), LinkedIn job, short link, or document. Social and chat links are left out. Running it again only adds what is new.
+2. **Check.** Up to `--limit N` links per run (default 40) are checked, several sites at a time, each robots.txt-checked and paced. Short links are followed to where they go. Job-board links are read from the company's public job feed: title, location, work mode, date, **still open?** and **fits you?** (your role keywords and experience). A link to a whole board, or a careers page that links one, lists the roles on it that fit you. Open jobs are checked again after a week, and closed ones leave the list.
+3. **Export.** `exports/apply_links.csv` (`apply_links_<profile>.csv` for a named profile) lists open roles that fit you first, then the links the post itself calls apply links ("Apply here: …"). Each row has the post's words around the link and the post URL.
+
+> **LinkedIn short links (`lnkd.in/…`):** LinkedIn rewrites most links in posts to `lnkd.in`, and its robots.txt forbids following them automatically. So they are never requested. They are listed with the post's words around them for you to open (`--open` opens the top ones). Other short links (bit.ly, rb.gy…) are followed when their site allows it.
+
+Nothing is applied for you and no form is submitted: the list tells you where to apply.
+
+## 📥 Drafts first: review in Gmail, then send
+
+Add `--gmail-drafts` to any platform's run, or set `EMAIL_DELIVERY=drafts` in your `.env` or `profile.env` to make it the default. Every email the run would send is then saved to your mailbox's **Drafts** folder instead, ready to send, with your signature and resume attached. Nothing is sent.
+
+```bash
+python main.py --profile devops --gmail-drafts                  # LinkedIn run → emails land in Gmail → Drafts
+python main.py --naukri --profile devops --gmail-drafts         # same for Naukri, Wellfound, Remote Radar
+python main.py --company-intel --profile devops --outreach --send --gmail-drafts   # approved outreach → Drafts
+```
+
+1. **Review in Gmail.** Open Drafts. You can edit any email (text, subject, add a Cc), delete the ones you don't want, or press Send yourself.
+2. **See the queue.** `python main.py --profile devops --drafts` lists what is still waiting. It also records the drafts you deleted, which are never drafted again, and the ones you sent from Gmail, which are never emailed again.
+3. **Send the rest.** `python main.py --profile devops --send-drafts` sends every waiting draft **as it is now in Gmail, with your edits**. Each email gets the usual checks: duplicate history, do-not-contact list (Cc and Bcc included), secret scan, `MAX_EMAILS_PER_DAY` and a random gap between emails. Each sent draft is removed from Drafts, and Gmail keeps the email in Sent. Add `--limit 10` to send only some, or `--dry-run` to preview.
+
+**Setup:** the same Gmail app password as for sending (`SMTP_EMAIL` / `SMTP_PASSWORD`), with IMAP turned on (Gmail → Settings → See all settings → Forwarding and POP/IMAP → **Enable IMAP**). Other providers work too: IMAP is found from `SMTP_HOST` (`smtp.x` → `imap.x`), or set `IMAP_HOST` / `IMAP_PORT`. It needs MongoDB (the queue is `email_draft_queue`).
+
+Good to know:
+- An address waiting in Drafts is skipped by every platform, including normal sending runs, so it is never drafted twice or sent around your back.
+- A draft is matched to its queue entry by the recipient in **To**. If you change the To address in Gmail, the tool treats the draft as deleted and leaves it for you to send yourself.
+- If two drafts are addressed to the same person, `--send-drafts` leaves both alone and tells you. Send or delete one in Gmail.
+
 ## ⚡ Command cheat sheet
 
 | Goal | Command |
@@ -47,7 +87,15 @@ python -m engine.research.main --help
 | LinkedIn — force scraping even if `SCRAPE_MODE=false` | `python main.py --profile devops --scrape` |
 | LinkedIn — test SMTP login and exit | `python main.py --profile devops --test-smtp` |
 | LinkedIn — DB stats (queries searched, posts, pending, sent today) and exit | `python main.py --profile devops --status` |
-| LinkedIn — search every query again (ignore "already searched") | `python main.py --profile devops --rescrape` |
+| LinkedIn — search every query again over the full date window (ignore "already searched" and "only new posts") | `python main.py --profile devops --rescrape` |
+| LinkedIn — show what each query searches, with its URL (no browser) | `python main.py --profile devops --preview-search` |
+| LinkedIn — which queries find posts that fit you and emails | `python main.py --profile devops --query-report` |
+| LinkedIn — remove repeat copies of saved posts (backup first) | `python main.py --profile devops --dedupe-posts` (`--dry-run` to count) |
+| LinkedIn — sharper search (opt-in) | `LINKEDIN_SMART_QUERY=true`, `LINKEDIN_SCRAPE_DAYS=1`; newest posts first is the default (`LINKEDIN_SORT=relevance` for LinkedIn's ranking) ([details](LINKEDIN.md#-sharper-search-opt-in)) |
+| LinkedIn — apply links (job boards, forms, careers pages) from saved posts, checked ➜ CSV | `python main.py --profile devops --apply-links` (`--open`, `--applied URL`) |
+| Any platform — save emails to Gmail Drafts instead of sending | add `--gmail-drafts` (or `EMAIL_DELIVERY=drafts`) |
+| See the drafts waiting in Gmail | `python main.py --profile devops --drafts` |
+| Send the waiting drafts as you edited them | `python main.py --profile devops --send-drafts` (`--limit 10`, `--dry-run`) |
 | Any platform — pick the AI for this run | `python main.py --profile devops --ai claude,openai` |
 | Any platform — no API key: copy-paste with your ChatGPT/Claude/Gemini | `python main.py --profile devops --ai assisted --dry-run` |
 | Outreach in batches with your chat app (export ➜ paste ➜ import) | `python main.py --company-intel --profile devops --outreach --assisted-batch export` |

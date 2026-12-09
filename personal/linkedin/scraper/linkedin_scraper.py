@@ -10,7 +10,6 @@ import os
 import random
 import re
 import time
-import urllib.parse
 from datetime import datetime
 
 from playwright.sync_api import Page
@@ -24,6 +23,29 @@ log = get_logger(__name__)
 
 class SessionInterruptedError(Exception):
     """Raised when LinkedIn redirects an active scrape to login/checkpoint."""
+
+
+class BrowserClosedError(Exception):
+    """The browser window (or its tab) was closed during the run."""
+
+
+def _browser_gone(page, err: BaseException | None = None) -> bool:
+    """True when `err` (or the page's state) says the browser window/tab is gone."""
+    if err is not None:
+        if type(err).__name__ == "TargetClosedError":
+            return True
+        msg = str(err).lower()        # only Playwright's own errors: "client has been closed" from elsewhere isn't us
+        if type(err).__module__.startswith("playwright") and ("has been closed" in msg or "target closed" in msg):
+            return True
+    try:
+        return bool(page.is_closed())
+    except Exception:
+        return False
+
+
+def _reraise_if_closed(page, err: BaseException) -> None:
+    if _browser_gone(page, err):
+        raise BrowserClosedError("the browser window was closed") from err
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -53,9 +75,22 @@ def human_pause(min_s: float = 0.5, max_s: float = 2.0):
     _sleep(random.uniform(min_s, max_s))
 
 
+_NOTCH = 100   # pixels one mouse-wheel notch scrolls in Chrome
+
+
+def _wheel(page: Page, pixels: int) -> None:
+    """Turn the mouse wheel by about `pixels` (negative = up), one notch at a time like a real wheel.
+    A wheel scrolls whatever is under the mouse — also a results panel with its own scrollbar, which
+    window.scrollBy() can't move."""
+    sign = 1 if pixels >= 0 else -1
+    for _ in range(max(1, round(abs(pixels) / _NOTCH))):
+        page.mouse.wheel(0, sign * _NOTCH)
+        _sleep(random.uniform(0.012, 0.035))
+
+
 def human_scroll(page: Page, direction: str = "down", intensity: str = "normal"):
     """
-    Smooth, human-like scroll using small incremental steps.
+    Short human-like scroll with the mouse wheel, wherever the mouse is.
     Intensity: 'slow' | 'normal' | 'fast'
     """
     scroll_map = {
@@ -64,16 +99,8 @@ def human_scroll(page: Page, direction: str = "down", intensity: str = "normal")
         "fast":   (400, 700),
     }
     step_min, step_max = scroll_map.get(intensity, (200, 400))
-
-    # Scroll in 3-6 small steps with micro-pauses (like a real mouse wheel)
-    steps = random.randint(3, 6)
-    for _ in range(steps):
-        scroll_amount = random.randint(step_min, step_max)
-        if direction == "up":
-            scroll_amount = -scroll_amount
-
-        page.evaluate(f"window.scrollBy({{ top: {scroll_amount}, behavior: 'smooth' }})")
-        _sleep(random.uniform(0.08, 0.25))   # micro-pause between each step
+    total = sum(random.randint(step_min, step_max) for _ in range(random.randint(3, 6)))
+    _wheel(page, -total if direction == "up" else total)
 
     # Brief pause after full scroll — human reads content
     human_pause(0.8, 2.0)
@@ -121,9 +148,9 @@ def random_idle_behaviour(page: Page):
         human_mouse_move(page)
     elif behaviour == "scroll_up":
         # Scroll up a tiny bit then back down — humans do this
-        page.evaluate("window.scrollBy({ top: -150, behavior: 'smooth' })")
+        _wheel(page, -random.randint(1, 3) * _NOTCH)
         human_pause(0.5, 1.5)
-        page.evaluate("window.scrollBy({ top: 200, behavior: 'smooth' })")
+        _wheel(page, random.randint(2, 3) * _NOTCH)
         human_pause(0.5, 1.0)
     elif behaviour == "idle":
         human_pause(1.5, 4.0)   # longer "reading" pause
@@ -133,24 +160,18 @@ def random_idle_behaviour(page: Page):
 # URL BUILDER
 # ─────────────────────────────────────────────────────────────────────────────
 
-def build_search_url(hashtag_query: str, date_filter: str) -> str:
-    """Build LinkedIn content search URL for given query and date filter."""
-    filter_map = {
-        "past-week":    '["past-week"]',
-        "past-2-weeks": '["past-2-weeks"]',
-        "past-month":   '["past-month"]',
-    }
-    date_param = filter_map.get(date_filter, '["past-week"]')
-    encoded_keywords = urllib.parse.quote(hashtag_query.strip())
-    encoded_date = urllib.parse.quote(date_param)
+def effective_query(hashtag_query: str) -> str:
+    """The query as searched: your own, or narrowed with Boolean terms when LINKEDIN_SMART_QUERY is set."""
+    from engine.linkedin.query import smart_query
+    return smart_query(hashtag_query, Config.LINKEDIN_SMART_PARTS, Config.own_title_words(),
+                       Config.MAX_TARGET_EXPERIENCE)
 
-    # Use standard search results URL (exact schema that returned 246 posts)
-    return (
-        f"https://www.linkedin.com/search/results/content/"
-        f"?keywords={encoded_keywords}"
-        f"&origin=GLOBAL_SEARCH_HEADER"
-        f"&datePosted={encoded_date}"
-    )
+
+def build_search_url(hashtag_query: str, date_filter: str) -> str:
+    """LinkedIn content search URL. With LINKEDIN_SMART_QUERY / LINKEDIN_SORT / LINKEDIN_CONTENT_TYPE unset it is
+    the same URL as always (the schema that returned 246 posts)."""
+    from engine.linkedin.query import search_url
+    return search_url(effective_query(hashtag_query), date_filter, Config.LINKEDIN_SORT, Config.LINKEDIN_CONTENT_TYPE)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -200,17 +221,204 @@ def _navigate_like_human(page: Page, url: str) -> bool:
     return True
 
 
-def scrape_posts_for_hashtag(page: Page, hashtag_query: str) -> list[dict]:
+# ─────────────────────────────────────────────────────────────────────────────
+# LOADING MORE RESULTS
+# Each round reads every post on the page at once, so the scroll's only job is to bring the bottom of the
+# loaded results into view: that is where LinkedIn loads the next batch. Expanded posts make a batch thousands
+# of pixels tall, so a fixed short scroll per round never got there (the query then ended on "no new posts").
+# ─────────────────────────────────────────────────────────────────────────────
+
+# The results' scroll state. The scroller is the nearest scrollable box around the last post (LinkedIn may put
+# the results in their own panel), else the page. Posts are looked for in <main> first, so an open chat window's
+# "React" buttons never decide what gets scrolled. x/y: a spot in the results column for the mouse — not under a
+# fixed bar, popup or side rail. dy: scroll that box by dy first (fallback when the wheel moves nothing).
+_RESULTS_JS = r"""(dy) => {
+  const reactions = root => Array.from(root.querySelectorAll("button")).filter(b => {
+    const a = (b.getAttribute("aria-label") || "").toLowerCase();
+    const t = (b.textContent || "").trim().toLowerCase();
+    return a.includes("react") || a.includes("like") || t === "like" || t === "react";
+  });
+  const main = document.querySelector("main");
+  let btns = main ? reactions(main) : [];
+  if (!btns.length) btns = reactions(document);
+  const last = btns.length ? btns[btns.length - 1] : null;
+  let box = null;
+  for (let el = last ? last.parentElement : null; el && el !== document.body && el !== document.documentElement;
+       el = el.parentElement) {
+    const oy = getComputedStyle(el).overflowY;
+    if ((oy === "auto" || oy === "scroll" || oy === "overlay") && el.scrollHeight > el.clientHeight + 4) { box = el; break; }
+  }
+  const s = box || document.scrollingElement || document.documentElement;
+  if (dy) s.scrollBy({ top: dy, behavior: "smooth" });
+  let col = last;
+  for (let i = 0; col && col.parentElement && i < 12 && col.getBoundingClientRect().width < 350; i++) col = col.parentElement;
+  const r = col ? col.getBoundingClientRect() : { left: 0, width: innerWidth };
+  const br = box ? box.getBoundingClientRect() : null;
+  const top = br ? Math.max(0, br.top) : 0, bottom = br ? Math.min(innerHeight, br.bottom) : innerHeight;
+  const x = Math.min(innerWidth - 5, Math.max(5, r.left + r.width / 2));
+  let y = null;
+  for (const f of [0.5, 0.4, 0.6, 0.3, 0.7]) {
+    const yy = top + (bottom - top) * f, hit = document.elementFromPoint(x, yy);
+    let ok = !!hit && (!box || box.contains(hit));
+    for (let el = hit; ok && el && el !== s; el = el.parentElement) {
+      if (getComputedStyle(el).position === "fixed") ok = false;
+    }
+    if (ok) { y = yy; break; }
+  }
+  return { x, y, top: s.scrollTop, max: s.scrollHeight - s.clientHeight, height: s.scrollHeight,
+           cards: btns.length, inner: !!box };
+}"""
+
+_GREW_JS = "(b) => { const s = (" + _RESULTS_JS + ")(0); return s.cards > b.cards || s.height > b.height + 300; }"
+
+_SHOW_MORE_NAME = re.compile(r"^\s*(?:show|see|load)\s+more\s+(?:results|posts)\s*$", re.I)
+
+
+def _results_state(page: Page, dy: int = 0) -> dict | None:
+    try:
+        state = page.evaluate(_RESULTS_JS, dy)
+    except Exception as err:
+        _reraise_if_closed(page, err)
+        return None
+    return state if isinstance(state, dict) else None
+
+
+def _at_end(state: dict) -> bool:
+    return state["max"] - state["top"] <= 4
+
+
+def _aim_at_results(page: Page, state: dict) -> bool:
+    """Move the mouse onto the results column (where a person's mouse is while scrolling). False: no safe spot."""
+    if state.get("y") is None:
+        return False
+    x, y = state["x"] + random.uniform(-30, 30), state["y"] + random.uniform(-40, 40)
+    # via a nearby waypoint: a slightly curved path, not a ruler-straight line
+    page.mouse.move(x + random.uniform(-90, 90), y + random.uniform(-70, 70), steps=random.randint(4, 8))
+    page.mouse.move(x, y, steps=random.randint(3, 6))
+    return True
+
+
+def _scroll_results_to_end(page: Page, start: dict, notes: set[str], retry: bool = False,
+                           max_flicks: int = 24) -> str:
+    """Wheel down in human flicks until the bottom of what's loaded is in view.
+    Returns "grew" (new posts appeared on the way — read them first), "end" (bottom reached) or "moving"."""
+    use_js = not _aim_at_results(page, start)
+    if retry:                                        # nothing loaded last time: up a little and back down
+        if use_js:
+            _results_state(page, -300)
+        else:
+            _wheel(page, -random.randint(2, 4) * _NOTCH)
+        human_pause(0.4, 0.9)
+    state, stuck = start, 0
+    for _ in range(max_flicks):
+        if _at_end(state):
+            return "end"
+        px = random.randint(3, 7) * _NOTCH
+        if use_js:
+            _results_state(page, px)
+        else:
+            _wheel(page, px)
+        _sleep(random.uniform(0.15, 0.45))
+        if random.random() < 0.12:
+            human_pause(0.6, 1.6)                    # stops to read something
+        new = _results_state(page)
+        if new is None:
+            return "moving"
+        if new["cards"] > start["cards"]:
+            return "grew"
+        if new["top"] <= state["top"] + 1 and not _at_end(new):
+            stuck += 1                               # the wheel moved nothing (mouse over a popup or a fixed bar?)
+            if stuck == 1 and not use_js:
+                use_js = not _aim_at_results(page, new)
+            elif stuck == 2 and not use_js:
+                use_js = True
+                if "js" not in notes:
+                    notes.add("js")
+                    log.info("[Scraper] ℹ️  The mouse wheel didn't move the results here — scrolling them directly")
+            elif stuck >= 4:
+                return "end"
+        else:
+            stuck = 0
+        state = new
+    return "end" if _at_end(state) else "moving"
+
+
+def _click_show_more(page: Page) -> bool:
+    """Click LinkedIn's "Show more results" button if it is showing (the "…more" of a post doesn't count)."""
+    try:
+        btn = page.locator("button.scaffold-finite-scroll__load-button").or_(
+            page.get_by_role("button", name=_SHOW_MORE_NAME)).first
+        if not btn.is_visible():
+            return False
+        btn.click(timeout=3000)
+    except Exception as err:
+        _reraise_if_closed(page, err)
+        return False
+    return True
+
+
+def _wait_for_more(page: Page, base: dict, seconds: float) -> bool:
+    """Wait up to `seconds` for the next batch: more posts, or the results got taller."""
+    try:
+        page.wait_for_function(_GREW_JS, arg={"cards": base["cards"], "height": base["height"]},
+                               timeout=seconds * 1000, polling=300)
+        return True
+    except Exception as err:
+        _reraise_if_closed(page, err)
+        return False
+
+
+def _load_more_results(page: Page, pause_base: float, notes: set[str], retry: bool = False) -> str:
+    """One round: scroll to the bottom of the loaded results and get the next batch.
+    "grew" = new posts are on the page · "moving" = still scrolling through a tall batch · "end" = nothing loaded."""
+    start = _results_state(page)
+    if start is None:                                # page can't be read right now: plain scroll + wait
+        human_scroll(page)
+        _sleep(pause_base)
+        return "moving"
+    if start["inner"] and "inner" not in notes:
+        notes.add("inner")
+        log.info("[Scraper] ℹ️  Results scroll inside their own panel — scrolling that panel")
+    outcome = _scroll_results_to_end(page, start, notes, retry=retry)
+    if outcome == "grew":
+        human_pause(0.4, 1.0)                        # let the new batch finish rendering
+    if outcome != "end":
+        return outcome
+    end = _results_state(page) or start
+    if _click_show_more(page):
+        log.info("[Scraper] 🔘 Clicked 'Show more results'")
+    if _wait_for_more(page, end, min(12.0, max(5.0, pause_base * 2.5))):
+        human_pause(0.5, 1.2)
+        return "grew"
+    return "end"
+
+
+def scrape_posts_for_hashtag(page: Page, hashtag_query: str, date_filter: str = "",
+                             known: set[str] | None = None) -> list[dict]:
     """
     Scrape LinkedIn posts for a search query (hashtag or plain text keywords) with full human behaviour.
     Uses robust action-bar anchoring that works across modern LinkedIn layouts.
+    date_filter: this query's date filter (default: from LINKEDIN_SCRAPE_DAYS).
+    known: links / text hashes of posts already saved (LINKEDIN_INCREMENTAL). Those are skipped while scrolling and
+    don't count toward MAX_POSTS_PER_SEARCH; a few loaded batches that bring only those end the query.
     """
-    date_filter = Config.get_linkedin_date_filter()
+    from engine.linkedin.incremental import dedup_key, is_known, label
+    from engine.linkedin.query import SORTS
+
+    date_filter = date_filter or Config.get_linkedin_date_filter()
     url = build_search_url(hashtag_query, date_filter)
 
-    log.info(f"\n[Scraper] 🔍 Search Query: '{hashtag_query}' | Last {Config.LINKEDIN_SCRAPE_DAYS} days")
+    # Newest-first results: once a few batches bring only posts you have, everything further down is older.
+    newest_first = SORTS.get((Config.LINKEDIN_SORT or "").strip().lower()) == "date_posted"
+    order = "newest first" if newest_first else "LinkedIn's ranking"
+    log.info(f"\n[Scraper] 🔍 Search Query: '{hashtag_query}' | {label(date_filter)} | {order}")
+    searched = effective_query(hashtag_query)
+    if searched != hashtag_query.strip():
+        log.info(f"[Scraper]    searched as: {searched}")
 
     if not _navigate_like_human(page, url):
+        if _browser_gone(page):                      # not a slow page: the window is gone (don't mark it searched)
+            raise BrowserClosedError("the browser window was closed")
         log.warning(f"[Scraper] ⚠️  Timed out loading search page for '{hashtag_query}' — skipping query.")
         return []
 
@@ -229,9 +437,14 @@ def scrape_posts_for_hashtag(page: Page, hashtag_query: str) -> list[dict]:
     posts_data: list[dict] = []
     seen_keys     = set()
     scroll_count  = 0
-    max_scrolls   = (Config.MAX_POSTS_PER_SEARCH // 5) + 8
+    max_scrolls   = (Config.MAX_POSTS_PER_SEARCH // 3) + 8
     no_new_streak = 0
+    known_skipped = 0
+    streak_limit  = 3 if (known is not None and newest_first) else 5
     pause_base    = max(1.0, Config.SCROLL_PAUSE_TIME)
+    last_load     = "grew"        # the first look at the page counts as a fresh batch
+    stalls        = 0             # rounds in a row where the bottom was reached and nothing more loaded
+    notes: set[str] = set()       # one-time log notes for this query
 
     while len(posts_data) < Config.MAX_POSTS_PER_SEARCH and scroll_count < max_scrolls:
 
@@ -247,7 +460,9 @@ def scrape_posts_for_hashtag(page: Page, hashtag_query: str) -> list[dict]:
                     const searchResults = document.querySelectorAll("li.reusable-search__result-container, div.reusable-search__result-container").length;
                     const feedCards = document.querySelectorAll("div.feed-shared-update-v2, div[data-view-name*='feed-full-update']").length;
                     const noResults = document.querySelectorAll(".search-no-results__image, .search-reusable-search-no-results").length;
+                    const reactBtns = document.querySelectorAll("button[aria-label*='react' i], button[aria-label*='like' i]").length;
                     return {
+                        reactBtns,
                         title: document.title || "",
                         url: window.location.href || "",
                         btnCount,
@@ -259,8 +474,8 @@ def scrape_posts_for_hashtag(page: Page, hashtag_query: str) -> list[dict]:
                     };
                 }""")
                 if isinstance(debug_info, dict):
-                    log.info(f"[Scraper Debug] Search page: '{debug_info.get('title', '')}' | ResultCards: {debug_info.get('searchResults', 0)} | FeedCards: {debug_info.get('feedCards', 0)} | Buttons: {debug_info.get('btnCount', 0)} | NoResults: {debug_info.get('noResults', 0)}")
-                    if debug_info.get('searchResults', 0) == 0 and debug_info.get('feedCards', 0) == 0:
+                    log.info(f"[Scraper Debug] Search page: '{debug_info.get('title', '')}' | Posts (reaction buttons): {debug_info.get('reactBtns', 0)} | ResultCards: {debug_info.get('searchResults', 0)} | FeedCards: {debug_info.get('feedCards', 0)} | Buttons: {debug_info.get('btnCount', 0)} | NoResults: {debug_info.get('noResults', 0)}")
+                    if not debug_info.get('reactBtns') and debug_info.get('searchResults', 0) == 0 and debug_info.get('feedCards', 0) == 0:
                         log.info(f"[Scraper Debug] Page text preview: {debug_info.get('bodyPreview', '')[:150]}")
             except Exception as e:
                 log.info(f"[Scraper Debug] Note: {e}")
@@ -282,8 +497,8 @@ def scrape_posts_for_hashtag(page: Page, hashtag_query: str) -> list[dict]:
                 });
             }""")
             human_pause(0.4, 0.8)
-        except Exception:
-            pass
+        except Exception as e:
+            _reraise_if_closed(page, e)
 
         # ── 2. Extract cards anchored to the Action / Reaction bar ────────
         try:
@@ -435,6 +650,7 @@ def scrape_posts_for_hashtag(page: Page, hashtag_query: str) -> list[dict]:
                 return uniqueCards;
             }""")
         except Exception as e:
+            _reraise_if_closed(page, e)
             log.warning(f"[Scraper] ⚠️ Extraction error: {e}")
             extracted_batch = []
 
@@ -449,11 +665,14 @@ def scrape_posts_for_hashtag(page: Page, hashtag_query: str) -> list[dict]:
             if len(clean_text) < 15:
                 continue
 
-            # Deduplication key
-            key = raw_item.get("post_url") or clean_text[:100]
+            # Deduplication key: the link, else a fingerprint that ignores the age label ("15m •" → "16m •")
+            key = dedup_key(raw_item.get("post_url") or "", clean_text)
             if key in seen_keys:
                 continue
             seen_keys.add(key)
+            if known is not None and is_known(raw_item.get("post_url") or "", clean_text, known):
+                known_skipped += 1          # saved in an earlier run: no place in this query's 50
+                continue
 
             post_record = {
                 "post_text": clean_text,
@@ -463,6 +682,7 @@ def scrape_posts_for_hashtag(page: Page, hashtag_query: str) -> list[dict]:
                 "post_url": raw_item.get("post_url") or "",
                 "hashtags": re.findall(r"#\w+", clean_text),
                 "scraped_at": datetime.utcnow().isoformat(),
+                "search_query": hashtag_query,          # which of your queries found it (--query-report)
             }
             posts_data.append(post_record)
 
@@ -473,13 +693,14 @@ def scrape_posts_for_hashtag(page: Page, hashtag_query: str) -> list[dict]:
                 break
 
         # ── Check if new posts were found ─────────────────────
-        if len(posts_data) == before_count:
-            no_new_streak += 1
-            if no_new_streak >= 5:
-                log.info("[Scraper] No new posts after several scrolls — stopping.")
-                break
-        else:
+        # Only a freshly loaded batch can bring new posts: rounds still scrolling through a tall batch don't count.
+        if len(posts_data) > before_count:
             no_new_streak = 0
+        elif last_load == "grew":
+            no_new_streak += 1
+            if no_new_streak >= streak_limit:
+                log.info("[Scraper] No new posts in the last few batches — stopping.")
+                break
 
         log.info(f"[Scraper] 📄 Total collected so far: {len(posts_data)} posts")
         if len(posts_data) >= Config.MAX_POSTS_PER_SEARCH:
@@ -490,18 +711,25 @@ def scrape_posts_for_hashtag(page: Page, hashtag_query: str) -> list[dict]:
             log.info("[Scraper] LinkedIn says: no more results.")
             break
 
-        # ── Human-like scroll down with configured pause ──────
+        # ── Scroll to the bottom of the loaded results and wait for the next batch ──
         log.info("[Scraper] ⏳ Scrolling down to load more posts...")
-        human_scroll(page, direction="down", intensity="normal")
+        last_load = _load_more_results(page, pause_base, notes, retry=stalls > 0)
+        if last_load == "end":
+            stalls += 1
+            if stalls >= 2:
+                log.info("[Scraper] Reached the end of the results — no more posts load.")
+                break
+            log.info("[Scraper] Nothing new loaded yet — trying once more...")
+        else:
+            stalls = 0
 
-        _sleep(random.uniform(pause_base * 0.8, pause_base * 1.4))
-
-        if random.random() < 0.25:
+        if random.random() < 0.2:
             random_idle_behaviour(page)
 
         scroll_count += 1
 
-    log.info(f"[Scraper] ✅ '{hashtag_query}' → {len(posts_data)} posts scraped")
+    skipped_note = f" ({known_skipped} you already have, skipped)" if known_skipped else ""
+    log.info(f"[Scraper] ✅ '{hashtag_query}' → {len(posts_data)} posts scraped{skipped_note}")
     return posts_data
 
 
@@ -547,7 +775,8 @@ def _start_media_block(page, patterns: list[str] | None = None):
     return stop
 
 
-def run_scraper(page: Page, on_batch=None, skip_query=None, on_query_done=None) -> list[dict]:
+def run_scraper(page: Page, on_batch=None, skip_query=None, on_query_done=None,
+                date_filter_for=None, known: set[str] | None = None) -> list[dict]:
     """
     Master scraper: iterates all unique configured search queries.
     on_batch(posts): called after EACH query with that query's new (globally deduplicated) posts, so the
@@ -555,6 +784,8 @@ def run_scraper(page: Page, on_batch=None, skip_query=None, on_query_done=None) 
     the query in progress. Without on_batch, returns the full deduplicated list (old behaviour).
     skip_query(query) -> bool: queries already searched recently are skipped (resume after a restart).
     on_query_done(query, posts_found): called after a query's posts were handed to on_batch — the checkpoint.
+    date_filter_for(query) -> str and known (LINKEDIN_INCREMENTAL): each query's date filter since its last search,
+    and the posts already saved, skipped while scrolling. Posts handed over in this run are added to `known`.
     """
     # Images/videos are only skipped while reading the feed — never during login or security checks
     # (those are handled before this function, and a checkpoint mid-scrape stops the run).
@@ -568,14 +799,22 @@ def run_scraper(page: Page, on_batch=None, skip_query=None, on_query_done=None) 
         except Exception as err:     # non-Chromium browser etc. — never fall back to page.route (kills the cache)
             log.info(f"[Scraper] ℹ️  Media skipping not available here ({err}) — continuing normally")
     try:
-        return _scrape_queries(page, on_batch, skip_query, on_query_done)
+        return _scrape_queries(page, on_batch, skip_query, on_query_done, date_filter_for, known)
+    except BrowserClosedError:
+        raise
+    except Exception as err:          # window closed mid-query: queries already finished are saved; stop cleanly
+        _reraise_if_closed(page, err)
+        raise
     finally:
         _PUMP_PAGE = None
         if stop_media_block:
             stop_media_block()
 
 
-def _scrape_queries(page: Page, on_batch, skip_query=None, on_query_done=None) -> list[dict]:
+def _scrape_queries(page: Page, on_batch, skip_query=None, on_query_done=None, date_filter_for=None,
+                    known: set[str] | None = None) -> list[dict]:
+    from engine.linkedin.incremental import dedup_key, post_keys
+
     all_posts: list[dict] = []     # only filled when there is no on_batch (old behaviour)
     all_keys: set[str] = set()     # dedup keys only (~100 bytes per post) — kept across queries
     total = 0
@@ -601,8 +840,13 @@ def _scrape_queries(page: Page, on_batch, skip_query=None, on_query_done=None) -
             return all_posts
 
     for i, hashtag_query in enumerate(unique_queries):
+        extra: dict = {}                                   # only when incremental: the plain call stays as it was
+        if date_filter_for is not None:
+            extra["date_filter"] = date_filter_for(hashtag_query)
+        if known is not None:
+            extra["known"] = known
         try:
-            posts = scrape_posts_for_hashtag(page, hashtag_query)
+            posts = scrape_posts_for_hashtag(page, hashtag_query, **extra)
         except SessionInterruptedError as e:
             log.info(f"\n[Scraper] 🛑 LinkedIn session interrupted ({e})")
             log.info("[Scraper]    Stopping further queries cleanly instead of looping on a logged-out browser.")
@@ -617,7 +861,7 @@ def _scrape_queries(page: Page, on_batch, skip_query=None, on_query_done=None) -
 
         fresh = []
         for post in posts:
-            key = post.get("post_url") or post["post_text"][:100]
+            key = dedup_key(post.get("post_url") or "", post["post_text"])
             if key not in all_keys:
                 all_keys.add(key)
                 fresh.append(post)
@@ -627,6 +871,9 @@ def _scrape_queries(page: Page, on_batch, skip_query=None, on_query_done=None) -
                 on_batch(fresh)          # saved now → survives a stop/crash later in the run
         else:
             all_posts.extend(fresh)
+        if known is not None:                              # handed over → later queries skip them while scrolling
+            for post in fresh:
+                known.update(post_keys(post.get("post_url") or "", post.get("post_text") or ""))
         if on_query_done is not None:
             on_query_done(hashtag_query, len(posts))   # checkpoint only AFTER the posts were saved
         del posts, fresh

@@ -157,6 +157,7 @@ def test_smtp_acceptance_is_recorded_even_if_quit_disconnects(monkeypatch):
     registry = Mock()
     registry.already_sent.return_value = False
     registry.blocked.return_value = None
+    registry.draft_status.return_value = None
     mailer = SMTPHandler.__new__(SMTPHandler)
     mailer.registry = registry
     mailer.source = "linkedin"

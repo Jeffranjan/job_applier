@@ -52,6 +52,8 @@ def _apply_ai_flag(argv: list[str]) -> None:
                 return argv[i + 1]
         return None
 
+    if any(a in ("--gmail-drafts", "--draft-only") for a in argv):
+        os.environ["EMAIL_DELIVERY"] = "drafts"     # every mailer saves to Drafts instead of sending, this run
     site = _value("--assisted-site")
     if site:
         os.environ["ASSISTED_SITE"] = site.strip().lower()
@@ -190,6 +192,32 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                         help="Company Intel outreach: approve / edit / reject drafts (nothing is sent without approval)")
     parser.add_argument("--send", action="store_true",
                         help="Company Intel outreach: send ONLY the drafts you approved")
+    # ── LinkedIn search tuning ─────────────────────────────
+    parser.add_argument("--query-report", action="store_true",
+                        help="LinkedIn: which of your search queries find posts that fit you and emails (read-only, CSV)")
+    parser.add_argument("--preview-search", action="store_true",
+                        help="LinkedIn: print the exact search and URL each query runs with your settings, and exit")
+    parser.add_argument("--dedupe-posts", action="store_true",
+                        help="LinkedIn: remove repeat copies of the same post from the database (backup first; "
+                             "--dry-run only counts)")
+    # ── Drafts first: review in your mailbox, then send (every platform) ──
+    parser.add_argument("--gmail-drafts", "--draft-only", dest="gmail_drafts", action="store_true",
+                        help="Save every email to your mailbox's Drafts folder instead of sending it (any platform). "
+                             "Edit / delete them in Gmail, then --send-drafts. Same as EMAIL_DELIVERY=drafts")
+    parser.add_argument("--drafts", action="store_true",
+                        help="Show the drafts waiting in your Drafts folder (and record the ones you sent or deleted)")
+    parser.add_argument("--send-drafts", action="store_true",
+                        help="Send every waiting draft as it is now in your mailbox (your edits included); "
+                             "daily cap, gaps and duplicate checks apply. Use --limit N, --dry-run to preview")
+    # ── Apply links from saved LinkedIn posts (job boards, forms, careers pages) ──
+    parser.add_argument("--apply-links", action="store_true",
+                        help="List the apply links (job boards, forms, careers pages) in your saved LinkedIn hiring posts, "
+                             "check them (still open? fits you?) and export a CSV. Reads saved posts only; --limit N "
+                             "links checked per run (default 40), --open opens the top 10, --dry-run skips the checks")
+    parser.add_argument("--applied", action="append", default=None, metavar="URL",
+                        help="Apply links: you applied through this link (repeatable)")
+    parser.add_argument("--skip-link", action="append", default=None, metavar="URL",
+                        help="Apply links: not interested, hide this link (repeatable)")
     # ── Do-not-contact list (every platform) ───────────────
     parser.add_argument("--do-not-contact", action="append", default=None, metavar="EMAIL_OR_DOMAIN",
                         help="Never email this address (or every address at this domain) again, on any platform. "
@@ -305,7 +333,17 @@ def cli(argv: list[str] | None = None) -> None:
 
     `--ai` / `--assisted-site` are read from sys.argv when this module is imported, before `config` loads."""
     args = parse_args(argv)
+    try:
+        _route(args)
+    except Exception as err:
+        if type(err).__name__ != "ServerSelectionTimeoutError":      # pymongo: no MongoDB server answered
+            raise
+        log.error("\n[MongoDB] ❌ Can't reach MongoDB — is it running? Start it (the MongoDB service, or your "
+                  "MongoDB container) and run the command again. Connection: MONGO_URI in your profile.env")
+        sys.exit(1)
 
+
+def _route(args: argparse.Namespace) -> None:
     platforms = [n for n, on in (("--naukri", args.naukri), ("--remote-radar", args.remote_radar),
                                  ("--wellfound", args.wellfound), ("--company-intel", args.company_intel)) if on]
     if len(platforms) > 1:
@@ -317,6 +355,39 @@ def cli(argv: list[str] | None = None) -> None:
     if args.do_not_contact or args.allow_contact or args.do_not_contact_list:
         setup_logging("do_not_contact", args.profile, to_file=False)    # list upkeep: console only
         manage_do_not_contact(args)
+        sys.exit(0)
+    if args.query_report or args.preview_search or args.dedupe_posts:
+        if platforms:
+            log.error("[CLI ERROR] --query-report / --preview-search / --dedupe-posts are for LinkedIn: "
+                      "run them without a platform flag")
+            sys.exit(2)
+        if args.dedupe_posts:
+            setup_logging("linkedin_dedupe", args.profile)                   # changes the database: keep a log file
+            from engine.linkedin.dedupe import run_dedupe
+            run_dedupe(args)
+            sys.exit(0)
+        setup_logging("linkedin_queries", args.profile, to_file=False)       # read-only: console only
+        from engine.linkedin.report import run_preview_search, run_query_report
+        if args.query_report:
+            run_query_report(args)
+        else:
+            run_preview_search(args)
+        sys.exit(0)
+    if args.drafts or args.send_drafts:
+        if platforms:
+            log.error("[CLI ERROR] --drafts / --send-drafts work across every platform: run them without a platform flag")
+            sys.exit(2)
+        setup_logging("drafts", args.profile, to_file=bool(args.send_drafts and not args.dry_run))
+        from engine.mail.draft_queue import run_drafts_command
+        run_drafts_command(args)
+        sys.exit(0)
+    if args.apply_links or args.applied or args.skip_link:
+        if platforms:
+            log.error("[CLI ERROR] --apply-links reads your saved LinkedIn posts: run it without a platform flag")
+            sys.exit(2)
+        setup_logging("apply_links", args.profile, to_file=not (args.applied or args.skip_link))
+        from engine.applylinks.main import run_apply_links
+        run_apply_links(args)
         sys.exit(0)
     setup_logging(platform, args.profile, to_file=not args.status)     # --status is read-only: no log file
 

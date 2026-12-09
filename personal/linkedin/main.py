@@ -20,10 +20,41 @@ from engine.mail.email_verifier import DNS_TEMPORARY_FAILURE, is_personal_email,
 from engine.mail.smtp_handler import SMTPHandler
 from personal.linkedin.database.mongo_handler import MongoHandler
 from personal.linkedin.scraper.email_extractor import extract_emails_from_posts
-from personal.linkedin.scraper.linkedin_scraper import run_scraper
+from personal.linkedin.scraper.linkedin_scraper import BrowserClosedError, run_scraper
 from personal.linkedin.scraper.session_manager import get_authenticated_browser
 
 log = get_logger(__name__)
+
+
+def incremental_options(db) -> dict:
+    """LINKEDIN_INCREMENTAL (on by default, off with --rescrape): each query searches only the period since its last
+    finished search, and posts you already saved are skipped while scrolling. {} = the full search, as before."""
+    if not Config.LINKEDIN_INCREMENTAL:
+        return {}
+    from pymongo.errors import PyMongoError
+
+    from engine.linkedin.incremental import date_filter_since, known_window_days, label
+    from personal.linkedin.database.mongo_handler import _utcnow
+
+    configured = Config.get_linkedin_date_filter()
+    try:
+        last = db.last_searched()
+        known = db.known_post_keys(known_window_days(configured))
+    except PyMongoError as err:
+        log.warning(f"[Scraper] ⚠️  Couldn't read earlier searches ({err}) — searching the full {label(configured)}.")
+        return {}
+
+    def date_filter_for(query: str) -> str:
+        # measured when the query is actually searched: a full run can take hours (and a login before it)
+        return date_filter_since(last.get(db.query_key(query)), configured, _utcnow())
+
+    queries = list(dict.fromkeys(q.strip() for q in Config.LINKEDIN_HASHTAGS if q.strip()))
+    narrower = sum(1 for q in queries if date_filter_for(q) != configured)
+    saved = sum(1 for k in known if k.startswith("hash:"))        # one text hash per post (links are extra keys)
+    log.info(f"[Scraper] 📅 Only new posts: {narrower}/{len(queries)} queries were searched recently and use a "
+             f"shorter date filter (the rest: {label(configured)}). {saved} posts you already saved are skipped "
+             "while scrolling. Full search: --rescrape or LINKEDIN_INCREMENTAL=false")
+    return {"date_filter_for": date_filter_for, "known": known}
 
 
 def print_banner():
@@ -154,18 +185,23 @@ def run_pipeline(scrape_only: bool = False):
 
         # Resume after a restart: queries finished within LINKEDIN_QUERY_COOLDOWN_HOURS are not searched again
         recent = db.recently_searched(Config.LINKEDIN_QUERY_COOLDOWN_HOURS)
+        incremental = incremental_options(db)
 
         playwright, browser, _context, page = get_authenticated_browser()
         try:
             run_scraper(page, on_batch=process_batch,
                         skip_query=lambda q: db.query_key(q) in recent,
-                        on_query_done=db.mark_query_done)
-        except KeyboardInterrupt:
-            log.warning(f"\n[Pipeline] ⚠️  Stopped by you — everything from completed queries is already saved "
+                        on_query_done=db.mark_query_done, **incremental)
+        except (KeyboardInterrupt, BrowserClosedError) as stop:
+            how = "the browser window was closed" if isinstance(stop, BrowserClosedError) else "by you"
+            log.warning(f"\n[Pipeline] ⚠️  Stopped ({how}) — everything from completed queries is already saved "
                   f"({scrape_stats['posts']} posts, {scrape_stats['new_emails']} new emails).")
             raise
         finally:
-            browser.close()
+            try:
+                browser.close()             # already gone when the window was closed: never hide the real error
+            except Exception:
+                pass
             playwright.stop()
 
         if not scrape_stats["posts"]:
@@ -359,6 +395,9 @@ def run_pipeline(scrape_only: bool = False):
                     post_url=result.get("post_url", ""),
                     company=result.get("company", ""),
                 )
+            elif result["status"] == "drafted":
+                # Saved to your Drafts folder (EMAIL_DELIVERY=drafts): not sent yet, but no longer pending
+                db.emails.update_one({"email": result["email"].lower().strip()}, {"$set": {"status": "drafted"}})
             elif result["status"] == "skipped_duplicate":
                 # Only the saved lead — never touch sent_emails (would overwrite e.g. "replied")
                 db.emails.update_one({"email": result["email"].lower().strip()}, {"$set": {"status": "sent"}})
@@ -434,6 +473,8 @@ def run(args: argparse.Namespace) -> None:
         log.info(f"\n📊 LINKEDIN STATUS (profile: {Config.PROFILE_NAME} | DB: {Config.MONGO_DB})")
         log.info(f"  Queries searched   : {len(recent)}/{len(queries)} in the last {Config.LINKEDIN_QUERY_COOLDOWN_HOURS:g}h"
                  f" (next run searches the other {len(queries) - len(recent)}; --rescrape = all)")
+        log.info(f"  Only new posts     : {'on' if Config.LINKEDIN_INCREMENTAL else 'off'} (LINKEDIN_INCREMENTAL: each "
+                 "query searches only since its last search; --rescrape = full search)")
         log.info(f"  Posts scraped      : {stats['total_posts_scraped']}")
         log.info(f"  Emails extracted   : {stats['total_emails_extracted']}")
         log.info(f"  Pending (sendable) : {pending}")
@@ -453,6 +494,7 @@ def run(args: argparse.Namespace) -> None:
         Config.DRY_RUN = True
     if getattr(args, "rescrape", False):
         Config.LINKEDIN_QUERY_COOLDOWN_HOURS = 0
+        Config.LINKEDIN_INCREMENTAL = False          # full date window, and posts you have are read again
     if args.kubernetes:
         Config.enable_kubernetes_mode()
     if args.email_only:
@@ -465,3 +507,8 @@ def run(args: argparse.Namespace) -> None:
         # completed queries are already saved; a restart resumes with the remaining ones
         log.info("\n[Pipeline] ⏹️  Stopped. Run the same command again to continue where you left off.")
         sys.exit(130)
+    except BrowserClosedError:
+        # like Ctrl+C: nothing is generated or sent after the browser was closed mid-scrape
+        log.info("\n[Pipeline] ⏹️  The browser window was closed, so the run stopped (no emails were sent). "
+                 "Run the same command again to continue where you left off.")
+        sys.exit(1)
