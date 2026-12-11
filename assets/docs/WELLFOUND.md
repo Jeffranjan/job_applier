@@ -10,6 +10,23 @@ Scrapes fresh listings, saves to MongoDB, applies to matches, and cold-emails re
 python main.py --wellfound --profile devops
 ```
 
+## Login (checked at the start of every run that applies)
+A run that applies makes sure it is logged in to Wellfound **before** it scrapes or applies:
+1. **Saved session:** the profile's cookies (`session/wellfound/wf_cookies_<profile>.json`) are checked on a Wellfound page. Logged in → the run goes on, and the cookies are saved again so they stay fresh.
+2. **Your saved login details:** if the session is missing or expired, it logs in with `WELLFOUND_EMAIL` and `WELLFOUND_PASSWORD` from your `profile.env` (the root `.env` for the default person).
+3. **You, in a visible window:** if that doesn't finish (a captcha, an email code, a wrong password, Google sign-in), a browser window opens on the login page with your details filled in, and a red banner says to log in there. Finish the login in that window. The run notices by itself and goes on, for up to 5 minutes. The session is saved, so the next runs start logged in.
+4. **Otherwise the run stops** before scraping or applying, with what to do. This happens when the wait runs out, when you close the window, or when nobody can log in (`NON_INTERACTIVE=true`: Docker, cron). In those cases, log in on your PC first: `python scripts/wellfound_login.py --profile devops`.
+
+A captcha is never solved or skipped for you: you solve it in the window. Each profile uses only its own saved session, never another person's. `--scrape-only` runs and `WF_AUTO_APPLY=false` runs don't need a login (role pages are public): they use your session or your saved details when they can, and otherwise go on logged out without waiting.
+
+## Newest jobs first (default)
+Applying goes newest first: the jobs posted most recently are applied to before older ones, so your per-run limit (`WF_MAX_APPLIES_PER_DAY` or `--limit`) goes to the freshest jobs. This also applies to saved jobs in `--apply-only` runs, and `--status` lists the next jobs in that order.
+
+- Wellfound's role pages have no "newest first" option, so the scraper reads the same pages as before: the first 3 of each role page. A new job further down a role page is not seen. Each listing's go-live time (`liveStartAt` in Wellfound's page data) is saved with the job as `posted_at`.
+- A job without a go-live time counts as posted when it was saved, since it can't be newer than that. Jobs saved before this change get their real date the next time a scrape sees them.
+- The log shows each job's age: `[Apply] [1/20] DevOps Engineer @ Acme · posted 2 days ago`. After scraping it says how many listings had a date; if none did, it warns that Wellfound changed its page data.
+- `WF_SORT=relevance` switches back to the old order: the order jobs were saved in, oldest first.
+
 ## Only your roles are scraped and applied to
 Nothing about any field is built in. Each profile answers a few questions in its `profile.env`; unanswered ones use the defaults below.
 

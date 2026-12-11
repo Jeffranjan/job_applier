@@ -31,12 +31,13 @@ def test_linkedin_login_tracks_redirect_without_blocking_for_input(monkeypatch):
 
 
 def test_wellfound_named_sessions_use_their_own_cookie_files(tmp_path, monkeypatch):
-    session_dir = tmp_path / "wellfound" / "session"
+    session_dir = tmp_path / "session" / "wellfound"
     session_dir.mkdir(parents=True)
     default_file = session_dir / "wf_cookies.json"
     default_file.write_text("[]")
     monkeypatch.setattr(wellfound, "SESSION_DIR", session_dir)
     monkeypatch.setattr(wellfound, "SESSION_FILE", default_file)
+    monkeypatch.setattr(wellfound, "data_path", tmp_path.joinpath)
 
     named_file = wellfound.get_session_file("example")
     assert named_file == wellfound.get_target_save_file("example")
@@ -49,18 +50,31 @@ def test_wellfound_named_sessions_use_their_own_cookie_files(tmp_path, monkeypat
     monkeypatch.setattr(WellfoundConfig, "EMAIL", "")
     monkeypatch.setattr(WellfoundConfig, "PASSWORD", "")
     assert not WellfoundConfig.validate(check_smtp=False)
+    legacy = tmp_path / "wellfound" / "session" / named_file.name
+    legacy.parent.mkdir(parents=True)
+    legacy.write_text("[]")
+    assert wellfound.get_session_file("example") == legacy
+    assert WellfoundConfig.validate(check_smtp=False)
     named_file.write_text("[]")
+    assert wellfound.get_session_file("example") == named_file
     assert WellfoundConfig.validate(check_smtp=False)
 
 
 def test_wellfound_jobs_tab_and_visible_browser_fallback(monkeypatch):
     login = _tab("https://wellfound.com/login")
     jobs = _tab("https://wellfound.com/login", live_url="https://wellfound.com/jobs")
-    assert wellfound.wait_for_jobs_tab(SimpleNamespace(pages=[login, jobs])) is jobs
+    for tab in (login, jobs):
+        tab.locator.return_value.count.return_value = 0
+        tab.locator.return_value.filter.return_value.count.return_value = 0
+    monkeypatch.setattr(wellfound, "LOGIN_WAIT_SECONDS", 1)
+    confirmed = Mock(return_value="in")
+    monkeypatch.setattr(wellfound, "check_login", confirmed)
+    assert wellfound._wait_for_you(login, SimpleNamespace(pages=[login, jobs]), "example", "", "", submit=False) is jobs
+    confirmed.assert_called_once_with(jobs)
 
     fallback_browser = object()
     launch = Mock(side_effect=[PlaywrightError("Chrome unavailable"), fallback_browser])
-    monkeypatch.delenv("NON_INTERACTIVE", raising=False)
+    monkeypatch.setattr(wellfound.BaseConfig, "is_non_interactive", Mock(return_value=False))
     playwright = SimpleNamespace(chromium=SimpleNamespace(launch=launch))
     assert wellfound.launch_browser(playwright, headless=False, args=[]) is fallback_browser
     assert launch.call_args_list[0].kwargs["channel"] == "chrome"

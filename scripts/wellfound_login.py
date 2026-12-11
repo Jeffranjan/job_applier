@@ -1,11 +1,14 @@
 """
 scripts/wellfound_login.py
 ────────────────────────────────────────────────────────
-ONE-TIME SETUP: Save your Wellfound login session.
+Log in to Wellfound and save the session for a profile.
 
-Run this script ONCE before using the main pipeline.
-It opens a real browser window so you can log in manually.
-Cookies are saved automatically — future runs are headless.
+The Wellfound pipeline does this by itself when a run needs a login; this script is for logging in ahead of
+time (e.g. before a Docker / cron run, which can't wait for you).
+
+A browser window opens. When the profile's saved session is still logged in, it says so. Otherwise it sends
+WELLFOUND_EMAIL / WELLFOUND_PASSWORD from the profile's settings and waits for you to finish in the window
+(a captcha, an email code, Google sign-in). The cookies are saved to session/wellfound/.
 
 Usage:
     python scripts/wellfound_login.py --profile <name>
@@ -13,107 +16,54 @@ Usage:
 """
 
 import argparse
-import json
-import os
 import sys
 from pathlib import Path
-
-from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from engine.core.log import get_logger  # noqa: E402
+from personal.wellfound.config import WellfoundConfig  # noqa: E402
 from personal.wellfound.session.session_manager import (  # noqa: E402
-    JOBS_URL,
-    LOGIN_URL,
-    USER_AGENT,
+    WellfoundLoginError,
+    get_authenticated_browser,
     get_target_save_file,
-    launch_browser,
-    wait_for_jobs_tab,
 )
 
 log = get_logger(__name__)
 
 
-def parse_args():
-    parser = argparse.ArgumentParser(description="Save Wellfound manual login session cookies")
-    parser.add_argument(
-        "--profile",
-        type=str,
-        default=os.environ.get("PROFILE", "default"),
-        help="Profile name (e.g. devops, analyst) to save isolated cookies for",
-    )
-    return parser.parse_args()
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(description="Log in to Wellfound and save the session for a profile")
+    parser.add_argument("--profile", type=str, default=None,
+                        help="Profile name (profiles/<name>/profile.env); defaults to PROFILE or the root .env")
+    return parser.parse_args(argv)
 
 
-def main():
-    args = parse_args()
-    prof = (args.profile or "default").strip().lower()
-    session_file = get_target_save_file(prof)
-
-    log.info("=" * 55)
-    log.info(f"  Wellfound — One-Time Session Saver (Profile: {prof})")
-    log.info("=" * 55)
-    log.info("\n  Cookies will be saved to:")
-    log.info(f"  {session_file}\n")
-    log.info("  Steps:")
-    log.info("  1. A Chrome browser will open")
-    log.info("  2. Log in to Wellfound manually")
-    log.info("  3. Once you see the jobs page, come back here")
-    log.info("  4. Press ENTER — cookies are saved automatically")
-    log.info("\n" + "=" * 55)
-    input("\n  Press ENTER to open the browser...")
-
-    with sync_playwright() as p:
-        browser = launch_browser(
-            p,
-            headless=False,
-            args=[
-                "--disable-blink-features=AutomationControlled",
-                "--start-maximized",
-                "--no-sandbox",
-            ]
-        )
-        context = browser.new_context(
-            user_agent=USER_AGENT,
-            viewport={"width": 1366, "height": 768},
-            locale="en-US",
-            timezone_id="Asia/Kolkata",
-        )
-        # Hide webdriver flag
-        context.add_init_script("""
-            Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
-            window.chrome = { runtime: {} };
-        """)
-
-        page = context.new_page()
-        page.goto(LOGIN_URL)
-
-        log.info("\n  [Browser opened] — Log in to Wellfound now.")
-        log.info("  After you see the jobs/feed page, press ENTER here.\n")
-        input("  Press ENTER after you are logged in...")
-
-        if wait_for_jobs_tab(context) is None:
-            active_page = page if not page.is_closed() else context.new_page()
-            active_page.goto(JOBS_URL, wait_until="domcontentloaded", timeout=30000)
-            if wait_for_jobs_tab(context) is None:
-                log.info("  Session verification failed. Run again after signing in.")
-                browser.close()
-                return
-
-        # Save cookies
-        cookies = context.cookies()
-        session_file.parent.mkdir(parents=True, exist_ok=True)
-        session_file.write_text(json.dumps(cookies, indent=2), encoding="utf-8")
-
-        log.info(f"\n  Saved {len(cookies)} cookies to: {session_file.name}")
-        log.info("  Session verified! You are logged in.")
-        log.info(f"  python main.py --wellfound --profile {prof}")
-
+def main(argv=None) -> int:
+    args = parse_args(argv)
+    try:
+        WellfoundConfig.load(args.profile)
+    except ValueError as e:                     # unknown --profile: the message lists the ones that exist
+        log.info(f"\n{e}")
+        return 1
+    profile = WellfoundConfig.PROFILE_NAME
+    log.info(f"\n[Wellfound Login] Profile '{profile}' → {get_target_save_file(profile)}")
+    try:
+        playwright, browser, _context, _page = get_authenticated_browser(
+            WellfoundConfig.EMAIL, WellfoundConfig.PASSWORD, headless=False, profile=profile)
+    except WellfoundLoginError as e:
+        log.warning(f"\n[Wellfound Login] ❌ {e}")
+        return 1
+    try:
         browser.close()
+    finally:
+        playwright.stop()
+    run = "python main.py --wellfound" + (f" --profile {profile}" if profile != "default" else "")
+    log.info(f"\n[Wellfound Login] ✅ Session saved. Next runs start logged in: {run}")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
