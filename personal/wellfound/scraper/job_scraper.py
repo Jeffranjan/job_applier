@@ -29,6 +29,10 @@ log = get_logger(__name__)
 WELLFOUND_BASE = "https://wellfound.com"
 
 
+class BrowserClosedError(RuntimeError):
+    """The browser or Playwright connection closed during discovery."""
+
+
 # ─── Helpers ──────────────────────────────────────────────────────
 
 
@@ -52,14 +56,14 @@ def _parse_apollo_state(page: Page) -> list[dict]:
       "JobListingSearchResult:1922156" → job details
       "StartupResult:8383094"          → company + list of job refs
     """
-    try:
-        raw = page.evaluate(
-            "() => { const e = document.getElementById('__NEXT_DATA__'); "
-            "return e ? e.textContent : null; }"
-        )
-        if not raw:
-            return []
+    raw = page.evaluate(
+        "() => { const e = document.getElementById('__NEXT_DATA__'); "
+        "return e ? e.textContent : null; }"
+    )
+    if not raw:
+        return []
 
+    try:
         data      = json.loads(raw)
         apollo    = (data.get("props", {})
                         .get("pageProps", {})
@@ -166,6 +170,7 @@ def _scrape_role_pages(
     keep: Callable[[dict], tuple[bool, str]] | None = None,
     seen_ids: set | None = None,
     stats: dict | None = None,
+    on_page: Callable[[list[dict]], None] | None = None,
 ) -> list[dict]:
     """
     Scrape multiple pages of a role listing.
@@ -227,15 +232,20 @@ def _scrape_role_pages(
                 else:
                     log.info(f"[WF Scraper]   → {len(new)} jobs on page {pg} ({len(all_jobs)} total)")
 
-                # An empty page = no more pages. A page of jobs already seen (on another role page or the
-                # worldwide feed) is NOT the end: later pages can still hold new ones, so keep going.
-                if not jobs:
-                    break
-
             except Exception as e:
+                message = str(e).lower()
+                if ("target page, context or browser has been closed" in message
+                        or "connection closed while reading from the driver" in message
+                        or page.is_closed()):
+                    raise BrowserClosedError("Wellfound browser closed during discovery") from e
                 log.info(f"[WF Scraper]   Page {pg} error: {e}")
                 break
 
+            if kept and on_page is not None:
+                on_page(kept)
+            # A nonempty page of duplicates can still have unseen listings on later pages.
+            if not jobs:
+                break
             time.sleep(random.uniform(2, 4))
 
     return all_jobs
@@ -250,6 +260,7 @@ def scrape_wellfound_jobs(
     max_per_role: int = 60,      # jobs per role (3 pages × 20)
     keep: Callable[[dict], tuple[bool, str]] | None = None,
     stats: dict | None = None,
+    on_page: Callable[[list[dict]], None] | None = None,
 ) -> list[dict]:
     """
     Scrape Wellfound jobs for all given role slugs.
@@ -257,6 +268,7 @@ def scrape_wellfound_jobs(
 
     keep: the profile filter (see _scrape_role_pages); None keeps every listing (--all-roles).
     stats: optional dict filled with pages / listings / kept / skipped-reason counts.
+    on_page: called with the newly discovered jobs kept from each completed page.
     """
     all_jobs: list[dict] = []
     seen_ids: set        = set()
@@ -270,7 +282,7 @@ def scrape_wellfound_jobs(
         # Scrape up to 3 pages per role (deduplicated across roles through the shared seen_ids)
         max_pages = max(1, min(3, max_per_role // 20))
         jobs      = _scrape_role_pages(page, slug, max_pages=max_pages, location_slug=location_slug,
-                                       keep=keep, seen_ids=seen_ids, stats=stats)
+                                       keep=keep, seen_ids=seen_ids, stats=stats, on_page=on_page)
         all_jobs.extend(jobs)
 
         status = "📌" if jobs else "⚠️ "

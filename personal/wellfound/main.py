@@ -30,6 +30,7 @@ import random
 import sys
 import time
 from collections import Counter
+from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 
 # Ensure UTF-8 output to prevent Windows cp1252 charmap encoding errors
@@ -48,7 +49,7 @@ from engine.mail.smtp_handler import SMTPHandler
 from personal.wellfound.config import WellfoundConfig as Config
 from personal.wellfound.database.mongo_handler import WellfoundMongoHandler
 from personal.wellfound.scraper.auto_apply import auto_apply_to_job
-from personal.wellfound.scraper.job_scraper import scrape_wellfound_jobs
+from personal.wellfound.scraper.job_scraper import BrowserClosedError, scrape_wellfound_jobs
 from personal.wellfound.session.session_manager import get_authenticated_browser
 
 log = get_logger(__name__)
@@ -68,6 +69,14 @@ def print_step(n: int, label: str):
     log.info(f"\n{'=' * 55}")
     log.info(f"  STEP {n}: {label}")
     log.info(f"{'=' * 55}")
+
+
+def _close_browser(playwright, browser) -> None:
+    # Closing a disconnected Playwright driver can raise even after the scrape succeeded.
+    with suppress(Exception):
+        browser.close()
+    with suppress(Exception):
+        playwright.stop()
 
 
 def print_mode_banner(scrape_mode: bool):
@@ -401,10 +410,16 @@ def run_pipeline(args=None):
             extra = " + any tech job" if Config.ANY_TECH_JOB else ""
             log.info(f"[Scrape] 🎯 Saving your roles: {', '.join(desired_title_keywords()[:8])}…{extra}")
             log.info(f"[Scrape] ✅ Applying only to jobs that fit your answers: {Config.answers_line()}")
+        scrape_stats: dict = {}
+        new_jobs = 0
+
+        def save_page(jobs: list[dict]) -> None:
+            nonlocal new_jobs
+            new_jobs += sum(1 for job in jobs if db.save_job(job, profile=Config.PROFILE_NAME))
+
         playwright, browser, _context, page = get_authenticated_browser(
             Config.EMAIL, Config.PASSWORD, headless, profile=Config.PROFILE_NAME
         )
-        scrape_stats: dict = {}
         try:
             # The broad role check runs WHILE scraping (unless --all-roles): other roles' posts are never saved.
             # Your other answers (co-founder, equity-only, seniority, experience…) are applied in step 2.
@@ -414,10 +429,16 @@ def run_pipeline(args=None):
                 location_slug=Config.LOCATION_SLUG,
                 keep=None if all_roles else is_role_for_profile,
                 stats=scrape_stats,
+                on_page=save_page,
             )
+        except (BrowserClosedError, KeyboardInterrupt):
+            log.warning(f"[Pipeline] Wellfound scrape stopped. {new_jobs} new jobs saved from completed pages. "
+                        f"Run python main.py --wellfound --profile {Config.PROFILE_NAME} --apply-only "
+                        "to process the saved backlog.")
+            db.close()
+            return
         finally:
-            browser.close()
-            playwright.stop()
+            _close_browser(playwright, browser)
 
         if not all_roles and scrape_stats.get("listings"):
             fit = sum(1 for j in all_jobs if is_job_relevant(j)[0])
@@ -429,7 +450,6 @@ def run_pipeline(args=None):
             log.warning(f"[Pipeline] ⚠️  {why} — falling back to MongoDB backlog...")
             all_jobs = list(db.jobs.find({}))
         else:
-            new_jobs = sum(1 for j in all_jobs if db.save_job(j, profile=Config.PROFILE_NAME))
             log.info(f"[Pipeline] 💾 {new_jobs} new jobs saved ({len(all_jobs) - new_jobs} duplicates)")
 
         if scrape_only:
@@ -559,7 +579,6 @@ def run_pipeline(args=None):
                             log.info(f"[Apply] 🔒 Job Closed — {result['message']}")
                         elif st == "dry_run":
                             log.info(f"[Apply] 🧪 Dry Run: {result['message']}")
-                            applied_count += 1
                         else:
                             log.warning(f"[Apply] ❌ Failed: {result['message']}")
                             failed_count += 1
@@ -574,10 +593,11 @@ def run_pipeline(args=None):
                     time.sleep(random.uniform(Config.DELAY_BETWEEN_ACTIONS,
                                              Config.DELAY_BETWEEN_ACTIONS + 2))
             finally:
-                browser2.close()
-                playwright2.stop()
+                _close_browser(playwright2, browser2)
 
-            log.info(f"\n[Apply] 🏁 Applications Finished: Applied: {applied_count} | External ATS: {external_count} | "
+            completed = (f"Previewed: {sum(r.get('status') == 'dry_run' for r in apply_results)}"
+                         if dry_run else f"Applied: {applied_count}")
+            log.info(f"\n[Apply] 🏁 Applications Finished: {completed} | External ATS: {external_count} | "
                      f"Ineligible: {ineligible_count} | Not Available: {not_avail_count} | Failed: {failed_count}")
         else:
             log.info("[Apply] ✅ All relevant jobs already applied or on cooldown!")
@@ -692,16 +712,18 @@ def _print_summary(start_time, all_jobs, apply_results, emails_sent_list,
                    sent_count, db):
     elapsed = datetime.now() - start_time
     stats   = db.stats()
-    applied_ok    = sum(1 for r in apply_results if r.get("status") in ("applied", "dry_run"))
+    applied_ok    = sum(1 for r in apply_results if r.get("status") == "applied")
+    previewed     = sum(1 for r in apply_results if r.get("status") == "dry_run")
     external      = sum(1 for r in apply_results if r.get("status") == "external_ats")
     not_available = sum(1 for r in apply_results if r.get("status") in ("not_available", "closed", "ineligible"))
+    preview_line = f"\n  Previewed       : {previewed}" if previewed else ""
 
     log.info(f"""
 {'=' * 55}
   ✅ WELLFOUND PIPELINE COMPLETE
 {'=' * 55}
   Jobs In Backlog  : {len(all_jobs)}
-  Native Applied   : {applied_ok}
+  Native Applied   : {applied_ok}{preview_line}
   External ATS     : {external}
   Not Available    : {not_available}
   Emails Sent      : {sent_count}

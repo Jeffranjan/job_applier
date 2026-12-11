@@ -6,7 +6,9 @@ ALL the profile's answers are applied to. Offline (fake page).
 
 import os
 import uuid
+from datetime import datetime
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -87,6 +89,24 @@ def test_an_empty_page_ends_a_role(fake_site):
     assert BASE + "?page=3" not in fake_site.visited
 
 
+def test_completed_page_is_delivered_before_a_browser_disconnect(fake_site, monkeypatch):
+    fake_site.pages = {BASE: [job("1", "DevOps Engineer")]}
+    goto = fake_site.page.goto
+    on_page = Mock()
+
+    def disconnect_on_second_page(url, **kw):
+        if url != BASE:
+            on_page.assert_called_once()
+            raise RuntimeError("Page.goto: Target page, context or browser has been closed")
+        goto(url, **kw)
+
+    monkeypatch.setattr(fake_site.page, "goto", disconnect_on_second_page)
+    with pytest.raises(js.BrowserClosedError):
+        js.scrape_wellfound_jobs(fake_site.page, ["devops-engineer"], location_slug="remote",
+                                keep=keep_devops, on_page=on_page)
+    assert [j["job_id"] for j in on_page.call_args.args[0]] == ["1"]
+
+
 def test_experience_is_parsed_before_the_profile_filter(fake_site):
     fake_site.pages = {BASE: [job("1", "DevOps Engineer", description="You have 5+ years of Kubernetes experience"),
                               job("2", "Platform Engineer", description="1-2 years of experience")]}
@@ -115,17 +135,22 @@ def test_all_roles_keeps_every_listing(fake_site):
 
 # ── the pipeline wires it up ──────────────────────────────────
 @pytest.mark.parametrize("all_roles", [False, True])
-def test_pipeline_scrapes_with_the_profile_filter_and_tags_saves(monkeypatch, all_roles):
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_pipeline_scrapes_with_the_profile_filter_and_tags_saves(monkeypatch, all_roles, interrupted):
     import personal.wellfound.main as wm
     from personal.wellfound.config import WellfoundConfig as C
 
     seen, saved = {}, []
     listings = [job("1", "DevOps Engineer"), job("2", "Account Executive"), job("3", "Senior DevOps Engineer")]
 
-    def fake_scrape(page, role_slugs, location_slug, keep=None, stats=None):
+    def fake_scrape(page, role_slugs, location_slug, keep=None, stats=None, on_page=None):
         seen["keep"], seen["slugs"] = keep, role_slugs
         stats.update(listings=len(listings), skipped=js.Counter())
-        return [j for j in listings if keep is None or keep(j)[0]]
+        kept = [j for j in listings if keep is None or keep(j)[0]]
+        on_page(kept)
+        if interrupted:
+            raise js.BrowserClosedError("closed while loading more jobs")
+        return kept
 
     class FakeDB:
         jobs = SimpleNamespace(find=lambda *a, **k: [])
@@ -143,11 +168,17 @@ def test_pipeline_scrapes_with_the_profile_filter_and_tags_saves(monkeypatch, al
         def close(self):
             pass
 
-    closer = SimpleNamespace(close=lambda: None, stop=lambda: None)
+    browser = Mock()
+    browser.close.side_effect = RuntimeError("Browser.close: Connection closed while reading from the driver")
+    playwright = Mock()
     monkeypatch.setattr(wm, "scrape_wellfound_jobs", fake_scrape)
     monkeypatch.setattr(wm, "WellfoundMongoHandler", FakeDB)
-    monkeypatch.setattr(wm, "get_authenticated_browser", lambda *a, **k: (closer, closer, None, object()))
+    authenticate = Mock(return_value=(playwright, browser, None, object()))
+    monkeypatch.setattr(wm, "get_authenticated_browser", authenticate)
     monkeypatch.setattr(wm, "check_llm_status", dict)
+    monkeypatch.setattr(C, "validate", Mock(return_value=True))
+    monkeypatch.setattr(C, "SCRAPE_MODE", True)
+    monkeypatch.setattr(C, "AUTO_APPLY", True)
     for k, v in {"PROFILE_NAME": "sidharth", "ROLE_SLUGS": ["devops-engineer"], "TITLE_KEYWORDS": DEVOPS,
                  "EXCLUDE_TITLE_KEYWORDS": [], "MAX_TARGET_EXPERIENCE": 3.0, "LOCATION_SLUG": "worldwide",
                  "ROLE_PHRASES": ["devops engineer"], "TARGET_ROLE_KEYWORDS": ["devops", "kubernetes"],
@@ -156,8 +187,12 @@ def test_pipeline_scrapes_with_the_profile_filter_and_tags_saves(monkeypatch, al
         monkeypatch.setattr(C, k, v)
     monkeypatch.setattr(C, "load", classmethod(lambda cls, profile=None: None))     # keep the settings set above
 
-    argv = ["--scrape-only", "--profile", "sidharth"] + (["--all-roles"] if all_roles else [])
+    argv = ["--no-email" if interrupted else "--scrape-only", "--profile", "sidharth"]
+    if all_roles:
+        argv.append("--all-roles")
     wm.run_pipeline(wm.parse_args(argv))
+    authenticate.assert_called_once()
+    playwright.stop.assert_called_once()
     if all_roles:
         assert seen["keep"] is None and saved == [("1", "sidharth"), ("2", "sidharth"), ("3", "sidharth")]
     else:
@@ -189,6 +224,18 @@ def test_an_unknown_profile_stops_with_a_message(capsys):
         wm.run_pipeline(wm.parse_args(["--status", "--profile", "no_such_person_x"]))
     assert stop.value.code == 1
     assert "Profile 'no_such_person_x' not found" in capsys.readouterr().out
+
+
+def test_application_summary_does_not_count_previews_as_submissions(caplog):
+    from personal.wellfound.main import _print_summary
+
+    db = Mock()
+    db.stats.return_value = {"total_jobs_scraped": 2, "total_applied": 0, "total_emails_found": 0, "total_emails_sent": 0}
+    with caplog.at_level("INFO"):
+        _print_summary(datetime.now(), [], [{"status": "dry_run"}, {"status": "ineligible"}], [], 0, db)
+
+    assert "Native Applied   : 0" in caplog.text
+    assert "Previewed       : 1" in caplog.text
 
 
 # ── saved jobs remember which profile's search found them ─────
