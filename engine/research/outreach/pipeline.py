@@ -171,6 +171,9 @@ def send_all(ready: list[dict], store: OutreachStore, mailer, cfg, db, daily_cap
             log.info(f"[Outreach] ✉️  Sent to {rcpt['email']} ({rcpt['kind']}: {rcpt['reason']}) — {draft['subject']}")
         elif status == "skipped_duplicate":
             stats["duplicate"] += 1
+            if res.get("busy"):
+                store.save(p["domain"], status="approved")
+                continue
             why = "on your do-not-contact list" if res.get("blocked") else "already emailed (duplicate guard)"
             store.save(p["domain"], status="skipped", problems=[why])
             continue                                   # no delay needed

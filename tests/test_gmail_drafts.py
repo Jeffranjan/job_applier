@@ -512,6 +512,19 @@ def test_accepted_draft_is_recorded_and_never_retried_after_quit_disconnects(mon
     close.assert_called_once()
 
 
+def test_send_drafts_leaves_a_busy_recipient_queued(monkeypatch):
+    db, imap, registry = _queue_two(monkeypatch)
+    smtp = FakeSMTP()
+    sender = _handler(monkeypatch, registry, imap, smtp=smtp, delivery="send")
+    monkeypatch.setattr(registry, "claim", lambda _email: False, raising=False)
+
+    stats = dq.send_drafts(_cfg(), db, sender, sender._box, limit=1)
+
+    assert stats["skipped"] == 1 and smtp.sent == []
+    assert len(sender._box.drafts()) == 2
+    assert len(dq.DraftQueue(db).queued()) == 2
+
+
 def test_send_drafts_dry_run_leaves_the_queue_and_mailbox_unchanged(monkeypatch):
     from engine.core.config import Config
 

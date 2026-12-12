@@ -238,7 +238,8 @@ def send_drafts(cfg, db, mailer, box, limit: int | None = None, dry_run: bool = 
             log.info(f"[Drafts] ✉️  Sent to {addr} — {res.get('subject', '')}")
         elif status == "skipped_duplicate":
             stats["skipped"] += 1
-            queue.mark(addr, "discarded", error=str(res.get("error") or "")[:200])
+            if not res.get("busy"):
+                queue.mark(addr, "discarded", error=str(res.get("error") or "")[:200])
             log.info(f"[Drafts] ⏭️  {addr}: {res.get('error')} — the draft stays in Gmail")
             continue
         else:

@@ -398,7 +398,7 @@ def run_pipeline(scrape_only: bool = False):
             elif result["status"] == "drafted":
                 # Saved to your Drafts folder (EMAIL_DELIVERY=drafts): not sent yet, but no longer pending
                 db.emails.update_one({"email": result["email"].lower().strip()}, {"$set": {"status": "drafted"}})
-            elif result["status"] == "skipped_duplicate":
+            elif result["status"] == "skipped_duplicate" and not result.get("busy"):
                 # Only the saved lead — never touch sent_emails (would overwrite e.g. "replied")
                 db.emails.update_one({"email": result["email"].lower().strip()}, {"$set": {"status": "sent"}})
             elif result["status"] == "failed":

@@ -47,7 +47,7 @@ from engine.core.log import get_logger, setup_logging
 from engine.mail.email_verifier import verify_email
 from engine.mail.smtp_handler import SMTPHandler
 from personal.wellfound.config import WellfoundConfig as Config
-from personal.wellfound.database.mongo_handler import WellfoundMongoHandler
+from personal.wellfound.database.mongo_handler import MISREAD_FORM_MESSAGES, WellfoundMongoHandler
 from personal.wellfound.recency import ago, newest_first
 from personal.wellfound.scraper.auto_apply import auto_apply_to_job
 from personal.wellfound.scraper.job_scraper import BrowserClosedError, scrape_wellfound_jobs
@@ -295,7 +295,8 @@ Examples:
     parser.add_argument(
         "--retry-failed",
         action="store_true",
-        help="Re-attempt jobs previously marked as failed (otherwise failed jobs are skipped)",
+        help="Re-attempt jobs previously marked as failed (otherwise failed jobs are skipped), "
+             "and forms an older version could not read (\"Submit button not found\")",
     )
     parser.add_argument(
         "--all-roles", "--no-filter",
@@ -529,19 +530,17 @@ def run_pipeline(args=None):
     if not retry_failed:
         terminal_statuses.append("failed")
 
-    already_applied_ids = {
-        d["job_id"] for d in db.applied.find(
-            {
-                "status": {"$in": terminal_statuses},
-                "$or": [
-                    {"applied_at": {"$gte": applied_cutoff_naive}},
-                    {"applied_at": {"$gte": applied_cutoff_aware}},
-                    {"applied_at": {"$exists": False}},
-                ],
-            },
-            {"job_id": 1}
-        )
+    handled_query: dict = {
+        "status": {"$in": terminal_statuses},
+        "$or": [
+            {"applied_at": {"$gte": applied_cutoff_naive}},
+            {"applied_at": {"$gte": applied_cutoff_aware}},
+            {"applied_at": {"$exists": False}},
+        ],
     }
+    if retry_failed:                       # also forms an older version misread ("Submit button not found")
+        handled_query["message"] = {"$nin": MISREAD_FORM_MESSAGES}
+    already_applied_ids = {d["job_id"] for d in db.applied.find(handled_query, {"job_id": 1})}
     relevant_ids = {j.get("job_id") for j in relevant if j.get("job_id")}
     already_done = len(relevant_ids.intersection(already_applied_ids))
     pending_new  = len(relevant) - already_done
@@ -572,12 +571,16 @@ def run_pipeline(args=None):
                 db.close()
                 return
             applied_count, external_count, ineligible_count, not_avail_count, failed_count = 0, 0, 0, 0, 0
+            queued_at = datetime.now(UTC)
             try:
                 for i, job in enumerate(pending, 1):
                     try:
                         title_clean   = job.get("title", "")
                         company_clean = job.get("company", "")
                         log.info(f"\n[Apply] [{i}/{len(pending)}] {title_clean} @ {company_clean}{_age(job)}")
+                        if db.handled_since(job.get("job_id", ""), queued_at):
+                            log.info("[Apply] ⏭️  Already handled by another run (other profile / terminal) — skipping")
+                            continue
                         result = auto_apply_to_job(
                             page2, job,
                             Config.YOUR_NAME, Config.YOUR_ROLE,
@@ -589,7 +592,7 @@ def run_pipeline(args=None):
                             your_github=Config.YOUR_GITHUB,
                             dry_run=dry_run,
                         )
-                        if not dry_run:
+                        if not dry_run and result.get("status") != "stopped":
                             db.save_application(result)
 
                         st = result.get("status")
@@ -611,6 +614,12 @@ def run_pipeline(args=None):
                             log.info(f"[Apply] 🔒 Job Closed — {result['message']}")
                         elif st == "dry_run":
                             log.info(f"[Apply] 🧪 Dry Run: {result['message']}")
+                        elif st == "retry":
+                            log.warning(f"[Apply] ↻ The page would not load properly — tried again next run "
+                                        f"({result['message'][:80]})")
+                        elif st == "stopped":
+                            log.warning(f"[Apply] ⛔ {result['message']}")
+                            break
                         else:
                             log.warning(f"[Apply] ❌ Failed: {result['message']}")
                             failed_count += 1
@@ -629,8 +638,10 @@ def run_pipeline(args=None):
 
             completed = (f"Previewed: {sum(r.get('status') == 'dry_run' for r in apply_results)}"
                          if dry_run else f"Applied: {applied_count}")
+            retry_count = sum(1 for r in apply_results if r.get("status") == "retry")
             log.info(f"\n[Apply] 🏁 Applications Finished: {completed} | External ATS: {external_count} | "
-                     f"Ineligible: {ineligible_count} | Not Available: {not_avail_count} | Failed: {failed_count}")
+                     f"Ineligible: {ineligible_count} | Not Available: {not_avail_count} | Failed: {failed_count}"
+                     + (f" | Retry next run: {retry_count}" if retry_count else ""))
         else:
             log.info("[Apply] ✅ All relevant jobs already applied or on cooldown!")
     elif not auto_apply_enabled:
@@ -729,7 +740,8 @@ def run_pipeline(args=None):
             db.emails.update_one({"email": email}, {"$set": {"status": "drafted"}})
             continue                                    # saved to Drafts — no send, no pause
         elif result.get("status") == "skipped_duplicate":
-            db.emails.update_one({"email": email}, {"$set": {"status": "sent"}})
+            if not result.get("busy"):
+                db.emails.update_one({"email": email}, {"$set": {"status": "sent"}})
             continue
         else:
             log.warning(f"[Mailer] ❌ Failed → {email} | {result.get('error', '')}")
