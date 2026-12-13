@@ -114,6 +114,13 @@ Searchable dropdowns are opened and answered like any other dropdown. A location
 python main.py --wellfound --profile devops --scrape-only
 ```
 
+> **⚠️ Warning — `0 listings` on Wellfound role/location URLs (`/role/l/...`):**
+> Wellfound uses `/role/l/<slug>/remote` for remote role feeds (and also indexes `/role/l/<slug>/<location>` alongside `/role/l/<location>/<slug>` for country/city pages). Currently, `_scrape_role_pages()` in `personal/wellfound/scraper/job_scraper.py` requests `/role/l/remote/<slug>` and `/role/l/<location>/<slug>`.
+>
+> If your scrape returns `0 listings` (or a 404/empty page) for `WELLFOUND_LOCATION=remote` or a specific location:
+> 1. Open the logged `[WF Scraper] Page 1: ...` URL in your browser to see which path order Wellfound currently serves for that role/location.
+> 2. If needed, flip the segment order in `_scrape_role_pages()` (`personal/wellfound/scraper/job_scraper.py`) to `/role/l/{slug}/remote` and `/role/l/{slug}/{loc}`, and update the expected `BASE` URLs in `tests/test_wellfound_recency.py` and `tests/test_wellfound_scrape_profile.py`.
+
 ## Direct Backlog Apply (Skip Scraping)
 ```shell
 python main.py --wellfound --profile devops --apply-only               # up to daily limit (default 40)
