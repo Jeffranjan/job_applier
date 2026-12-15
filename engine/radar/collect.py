@@ -38,7 +38,17 @@ def plan_searches(cfg, jobs: bool, people: bool) -> tuple[list[dm.Search], list[
         intents = ["hiring"]
     intents = intents or dm.intent_names()
     mine = dm.keyword_searches(getattr(cfg, "KEYWORDS", []), getattr(cfg, "HASHTAGS", []))
-    posts = (dm.post_searches(domains, intents, cfg.SEARCH_QUERIES) + mine) if jobs else []
+    role_derived: list[dm.Search] = []
+    if not cfg.DOMAINS and not mine and not cfg.SEARCH_QUERIES:
+        if Config.profile_setting("YOUR_ROLE", ""):
+            try:
+                role_derived.extend(dm.role_searches(Config.role_terms()))
+            except Exception:
+                pass
+        raw_kws = Config.profile_setting("TARGET_ROLE_KEYWORDS", "")
+        if raw_kws:
+            role_derived.extend(dm.keyword_searches(dm.split_list(raw_kws)[:10], []))
+    posts = (dm.post_searches(domains, intents, cfg.SEARCH_QUERIES) + mine + role_derived) if jobs else []
     persons = dm.people_searches(domains, cfg.PEOPLE_QUERIES) if people else []
     return posts, persons, warnings
 

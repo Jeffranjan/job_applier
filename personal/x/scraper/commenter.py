@@ -27,7 +27,7 @@ TAG = "[X]"
 
 # The old page code (data-testid) and X's new one (Dec 2026: the post page shows the reply box inline)
 COMMENT_SELECTORS = {
-    "post": 'article[data-testid="tweet"], [role="article"][data-href*="/status/"]',
+    "post": 'article[data-testid="tweet"], article:has(a[href*="/status/"]), [role="article"][data-href*="/status/"]',
     "reply_button": '[data-testid="reply"]',
     "textbox": '[data-testid="tweetTextarea_0"], textarea[placeholder="Post your reply"], '
                'textarea[aria-label="Post your reply"]',
@@ -119,12 +119,32 @@ def post_reply(page: Page, post_url: str, text: str, own_handle: str = "", delay
     _pause(*delay)
     _check(page)
     post_id = post_url.rstrip("/").rsplit("/", 1)[-1]
-    article = page.locator(f'article[data-testid="tweet"]:has(a[href$="/status/{post_id}"]), '
-                           f'[role="article"][data-href$="/status/{post_id}"]').first
+    article = page.locator(f'article:has(a[href*="/status/{post_id}"]), '
+                           f'[role="article"][data-href*="/status/{post_id}"]').first
     for _ in range(20):                              # the new page code builds the post a moment after loading
         if article.count():
             break
         time.sleep(0.5)
+    if not article.count():
+        # Focal tweets on X sometimes omit the self-link inside the article; accept the first article only if
+        # it isn't a different status (e.g. a deleted-post placeholder or another tweet) and no unavailable banner shows.
+        cand = page.locator(COMMENT_SELECTORS["post"]).first
+        if cand.count():
+            try:
+                other = cand.evaluate(
+                    """(el, pid) => {
+                        const links = Array.from(el.querySelectorAll('a[href*="/status/"]'))
+                            .map(a => a.getAttribute('href') || '');
+                        const dh = el.getAttribute('data-href') || '';
+                        if (dh && dh.includes('/status/') && !dh.includes('/status/' + pid)) return true;
+                        return links.some(h => !h.includes('/status/' + pid));
+                    }""",
+                    post_id,
+                )
+            except Exception:
+                other = True
+            if not other:
+                article = cand
     if not article.count():
         return {"status": "failed", "error": "the post is not on its page (deleted, hidden or protected)"}
     box = page.locator(COMMENT_SELECTORS["textbox"]).first

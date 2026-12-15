@@ -171,7 +171,7 @@ def post_approved(store, cfg, dry_run: bool = False, browser=None, sleep: Callab
                 log.info(f"{TAG} {cfg.COMMENTS_PER_DAY} replies in 24 hours reached: {stats['waiting']} approved "
                          "replies wait for the next run.")
                 break
-            if i > 0:
+            if stats["posted"] > 0:
                 wait = max(wait, en.next_gap(cfg.COMMENT_GAP_MIN, cfg.COMMENT_GAP_MAX))
             if wait > 0:
                 at = datetime.now() + timedelta(seconds=wait)

@@ -188,6 +188,63 @@ def normalize_post(raw: dict) -> dict | None:
     }
 
 
+def extract_graphql_tweets(payload) -> dict[str, dict]:
+    """Walk an X SearchTimeline GraphQL JSON payload and return {post_id: {text, links, created_at}}."""
+    tweets: dict[str, dict] = {}
+
+    def _walk(node) -> None:
+        if isinstance(node, list):
+            for item in node:
+                _walk(item)
+            return
+        if not isinstance(node, dict):
+            return
+        if node.get("__typename") == "Tweet" or ("rest_id" in node and "legacy" in node):
+            pid = str(node.get("rest_id") or "")
+            legacy = node.get("legacy") or {}
+            if pid and isinstance(legacy, dict) and legacy.get("full_text"):
+                note = (((node.get("note_tweet") or {}).get("note_tweet_results") or {}).get("result") or {})
+                full_text = note.get("text") or legacy.get("full_text") or ""
+                ent_sets = [legacy.get("entities") or {}, note.get("entity_set") or {}]
+                expanded_links = []
+                for ents in ent_sets:
+                    for u in ents.get("urls") or []:
+                        exp = (u.get("expanded_url") or u.get("url") or "").strip()
+                        if exp and not re.match(r"^https?://(?:www\.)?(?:x|twitter)\.com/", exp, re.I):
+                            expanded_links.append({"url": exp, "shown": (u.get("display_url") or "").strip()})
+                created = ""
+                raw_dt = legacy.get("created_at") or ""
+                if raw_dt:
+                    try:
+                        created = datetime.strptime(raw_dt, "%a %b %d %H:%M:%S %z %Y").astimezone(UTC).replace(
+                            tzinfo=None).isoformat(timespec="seconds") + "Z"
+                    except ValueError:
+                        created = ""
+                tweets[pid] = {"text": full_text.strip(), "links": expanded_links, "created_at": created}
+        for v in node.values():
+            if isinstance(v, (dict, list)):
+                _walk(v)
+
+    _walk(payload)
+    return tweets
+
+
+def _merge_graphql(rec: dict, gql: dict) -> dict:
+    """Enrich a DOM-normalized post with untruncated GraphQL text, expanded URLs, and exact timestamp."""
+    if len(gql.get("text") or "") > len(rec.get("text") or ""):
+        rec["text"] = gql["text"]
+    if gql.get("created_at") and not rec.get("created_at"):
+        rec["created_at"] = gql["created_at"]
+    if gql.get("links"):
+        existing = {lk["url"]: lk for lk in rec.get("links") or []}
+        for lk in gql["links"]:
+            existing.setdefault(lk["url"], lk)
+        # Drop t.co short links if we now have expanded URLs for the tweet
+        expanded = [lk for lk in existing.values() if not lk["url"].startswith("https://t.co/")]
+        rec["links"] = expanded if expanded else list(existing.values())
+    return rec
+
+
 def normalize_person(raw: dict) -> dict | None:
     """A person record from one People-tab card: handle, name, bio (as shown). None without a handle."""
     m = re.match(r"^/([A-Za-z0-9_]{1,15})$", raw.get("href") or "")
@@ -327,6 +384,36 @@ def read_search(page: Page, query: str, tab: str = "latest", limit: int = 25, kn
 
 def _read(page: Page, result: SearchResult, limit: int, known: set[str], since_id: int, stop_after_known: int,
           delay: tuple[float, float], max_idle_scrolls: int, wait_s: float) -> None:
+    tab = result.tab
+    gql_tweets: dict[str, dict] = {}
+
+    def _on_response(resp) -> None:
+        if tab != "latest":
+            return
+        try:
+            url = resp.url or ""
+            if "SearchTimeline" in url and resp.status == 200:
+                gql_tweets.update(extract_graphql_tweets(resp.json()))
+        except Exception:
+            pass
+
+    if hasattr(page, "on"):
+        try:
+            page.on("response", _on_response)
+        except Exception:
+            pass
+    try:
+        _read_loop(page, result, limit, known, since_id, stop_after_known, delay, max_idle_scrolls, wait_s, gql_tweets)
+    finally:
+        if hasattr(page, "remove_listener"):
+            try:
+                page.remove_listener("response", _on_response)
+            except Exception:
+                pass
+
+
+def _read_loop(page: Page, result: SearchResult, limit: int, known: set[str], since_id: int, stop_after_known: int,
+               delay: tuple[float, float], max_idle_scrolls: int, wait_s: float, gql_tweets: dict[str, dict]) -> None:
     query, tab = result.query, result.tab
     if not resilient_goto(page, search_url(query, tab), timeout_ms=45000, tag=TAG):
         result.stopped = "page did not load"
@@ -346,6 +433,9 @@ def _read(page: Page, result: SearchResult, limit: int, known: set[str], since_i
         raw_cards = page.evaluate(_READ_POSTS_JS if tab == "latest" else _READ_PEOPLE_JS, CARD_SELECTORS)
         _check_page(page)                    # after the snapshot: cards that came with a check are never used
         records = [normalize_post(r) if tab == "latest" else normalize_person(r) for r in raw_cards]
+        if tab == "latest" and gql_tweets:
+            records = [_merge_graphql(r, gql_tweets[r["post_id"]]) if r and r["post_id"] in gql_tweets else r
+                       for r in records]
         if first_batch and raw_cards and not any(records) and tab == "latest" and \
                 not any(r.get("ad") or r.get("social") for r in raw_cards):
             raise XMarkupError(f"0 posts read from a page showing {len(raw_cards)}: X changed its page markup. "

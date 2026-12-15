@@ -251,3 +251,56 @@ def forget_command(handle: str) -> dict:
              "deleted; they are never saved again. Emails already sent stay in the send ledger, so they are never "
              "emailed again either.")
     return out
+
+
+def show_top_discoveries(limit: int = 10, out_dir: Path | None = None, store=None) -> dict:
+    """Print top act_now / worth_a_look discoveries (role, author, email, phone, links) and export leads CSV."""
+    from engine.radar import digest as dg
+    from personal.x.database.mongo_handler import XStore
+
+    own_store = store is None
+    store = store or XStore()
+    try:
+        if not hasattr(store, "in_bucket"):
+            return {"shown": 0, "csv": None}
+        top = list(store.in_bucket("act_now", limit))
+        if len(top) < limit:
+            top.extend(store.in_bucket("worth_a_look", limit - len(top)))
+    finally:
+        if own_store:
+            store.close()
+
+    if not top:
+        log.info(f"{TAG} ℹ️  No act_now or worth_a_look discoveries yet.")
+        return {"shown": 0, "csv": None}
+
+    folder = out_dir or _export_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    profile = Config.PROFILE_NAME if Config.PROFILE_NAME not in ("", "default") else ""
+    csv_path = dg.write_csv(folder / f"x_radar{'_' + profile if profile else ''}_leads.csv",
+                            [dg.row(p) for p in top], dg.CSV_FIELDS)
+
+    log.info(f"\n{TAG} 🎯 Top {len(top)} Discoveries (act_now / worth_a_look):")
+    for idx, p in enumerate(top, 1):
+        a = p.get("analysis") or {}
+        job = a.get("job") or {}
+        sc = p.get("scores") or {}
+        ex = p.get("extracted") or {}
+        author = p.get("author") or {}
+        company = (p.get("company") or {}).get("name") or (a.get("author") or {}).get("company_name") or ""
+        title = job.get("title") or a.get("hiring_class") or "Discovery"
+        emails = ", ".join(e.get("email", "") for e in ex.get("emails") or [] if e.get("email")) or "—"
+        phones = ", ".join(str(ph.get("e164") or ph.get("number") or "") for ph in ex.get("phones") or []
+                           if ph.get("e164") or ph.get("number")) or "—"
+        links = [lk.get("resolved_url") or lk.get("url") for lk in ex.get("links") or []
+                 if not lk.get("dead") and (lk.get("resolved_url") or lk.get("url"))]
+        log.info(f"  [{idx}] [{p.get('bucket', '')} · {sc.get('priority', 0)}] {title}"
+                 + (f" @ {company}" if company else ""))
+        log.info(f"      👤 Author : @{author.get('handle', '')} ({author.get('name', '')})")
+        log.info(f"      📧 Email  : {emails} | 📞 Phone: {phones}")
+        for u in links[:3]:
+            log.info(f"      🔗 Link   : {u}")
+        if p.get("post_url"):
+            log.info(f"      📰 Post   : {p['post_url']}")
+    log.info(f"{TAG} 💾 Saved top discoveries CSV: {csv_path}")
+    return {"shown": len(top), "csv": csv_path}

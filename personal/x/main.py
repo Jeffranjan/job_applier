@@ -171,6 +171,8 @@ def run(searches: list[tuple], rescrape=None, max_per_tab: dict[str, int] | None
 # ── The --x-radar command (searches from engine/radar, read here in the browser) ─────
 def preview(args) -> list:
     from engine.radar import collect
+    if getattr(args, "profile", None) and args.profile != Config.PROFILE_NAME:
+        Config.load(args.profile)
     return collect.preview(XConfig.load(), args)
 
 
@@ -234,7 +236,7 @@ def _generate(prompt: str) -> tuple[str | None, str]:
     return generate_with_provider(prompt, max_tokens=4000, temperature=0.1, purpose="radar", label="X Radar analysis")
 
 
-def analyse_saved(again: bool = False, generate=None) -> dict:
+def analyse_saved(again: bool = False, generate=None, store=None) -> dict:
     """Analyse saved, kept posts with AI (no browsing). Returns counts per result."""
     from engine.radar.analyse import analyse_posts, profile_summary
     from personal.x.database.mongo_handler import XStore
@@ -242,7 +244,8 @@ def analyse_saved(again: bool = False, generate=None) -> dict:
     cfg = XConfig.load()
     if cfg.MAX_ANALYSE <= 0:
         return {}
-    store = XStore()
+    own_store = store is None
+    store = store or XStore()
     try:
         posts = store.posts_to_analyse(cfg.MAX_ANALYSE, again=again)
         if not posts:
@@ -252,7 +255,8 @@ def analyse_saved(again: bool = False, generate=None) -> dict:
         results = analyse_posts(posts, profile_summary(Config), generate or _generate, batch=cfg.AI_BATCH)
         store.save_analyses(results)
     finally:
-        store.close()
+        if own_store:
+            store.close()
     counts: dict[str, int] = {}
     for a in results.values():
         key = str(a.get("hiring_class") or "none") if a.get("status") == "analysed" else "unanalysed"
@@ -639,8 +643,10 @@ def handoff_saved(dry_run: bool = False, mailer=None, write=None, cdb=None, outr
         if not chosen:
             return out
         if not (drafts if drafts is not None else drafts_mode()):
-            log.info(f"[X Radar] ✉️  {len(chosen)} confirmed openings have a checked email. X Radar only saves emails "
-                     "as drafts: add --gmail-drafts (or EMAIL_DELIVERY=drafts) to get them in your Drafts.")
+            profile_flag = f" --profile {Config.PROFILE_NAME}" if Config.PROFILE_NAME not in ("", "default") else ""
+            preview_list = ", ".join(f"{c['domain']} ({c['email']})" for c in chosen[:3])
+            log.info(f"[X Radar] ✉️  {len(chosen)} confirmed openings have a checked email ({preview_list}). "
+                     f"Draft them in Gmail: python main.py{profile_flag} --x-radar --gmail-drafts")
             return out
         if dry_run:
             for c in chosen:
@@ -744,12 +750,13 @@ def run_x_radar(args) -> RunSummary | None:
         return mark(items, seen_hashes, domains=domains, intent=(tags or {}).get("intent", ""))
 
     scrape_only = getattr(args, "scrape_only", False)
+    assisted_mode = use_assisted_for_radar()
 
     def after(page, store, summary: RunSummary) -> None:
         """While the browser is open: analyse the saved posts, then open the profiles of the authors worth it."""
-        if scrape_only:
-            return
-        analyse_saved()
+        if scrape_only or assisted_mode:
+            return                                     # assisted mode runs AI after the browser closes (no idle tab)
+        analyse_saved(store=store)
         if summary.blocked:
             log.info("[X Radar] Author profiles are not opened this run: X showed a check / error page.")
         else:
@@ -764,10 +771,13 @@ def run_x_radar(args) -> RunSummary | None:
         log.info("[X Radar] --scrape-only: the AI analysis, author profiles, contact / link checks and company "
                  "research wait for the next run (or --reanalyse for the analysis).")
     else:
+        if assisted_mode:
+            analyse_saved()
         extract_saved()
         enrich_saved()
         score_saved()
         handoff_saved(dry_run=bool(getattr(args, "dry_run", False)) or bool(getattr(Config, "DRY_RUN", False)))
+        views.show_top_discoveries()
     drop_old_text()
     return summary
 

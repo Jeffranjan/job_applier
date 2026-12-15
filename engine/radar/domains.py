@@ -134,6 +134,21 @@ def keyword_searches(keywords: list[str] | None = None, hashtags: list[str] | No
     return out
 
 
+def role_searches(roles: list[str] | None = None, per_search: int = 4) -> list[Search]:
+    """Latest-tab hiring searches derived from a profile's YOUR_ROLE titles (used when X_DOMAINS isn't set)."""
+    filters = load_packs().get("filters", "")
+    clean = [f'"{r}"' if " " in r else r for r in split_list(roles or []) if len(r) >= 2]
+    if not clean:
+        return []
+    hiring_words = '("hiring" OR "we\'re hiring" OR "looking for")'
+    out: list[Search] = []
+    for i in range(0, len(clean), max(1, per_search)):
+        chunk = clean[i:i + max(1, per_search)]
+        role_group = chunk[0] if len(chunk) == 1 else f"({_or(chunk)})"
+        out.append(Search("latest", _fit(f"{hiring_words} {role_group} {filters}".strip()), "", "custom"))
+    return out
+
+
 def people_searches(domains: list[str], custom: list[str] | None = None) -> list[Search]:
     """Your own People searches first, then each pack's, taking one from each pack in turn."""
     data = load_packs()
