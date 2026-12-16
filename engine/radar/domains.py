@@ -149,6 +149,87 @@ def role_searches(roles: list[str] | None = None, per_search: int = 4) -> list[S
     return out
 
 
+_TARGET_TEMPLATES: dict[str, dict] = {
+    "companies": {
+        "posts": '(#hiring OR #startupjobs OR #techjobs OR "we\'re hiring" OR "join our team")',
+        "people": ["hiring startup", "tech hiring"],
+        "domain": "companies",
+    },
+    "ceo": {
+        "posts": '(CEO OR founder OR "co-founder") (#hiring OR "we\'re hiring" OR "looking for" OR #founder)',
+        "people": ["startup founder", "founder CEO"],
+        "domain": "ceo",
+    },
+    "cto": {
+        "posts": '(CTO OR "VP Engineering" OR "Head of Engineering") (#hiring OR "we\'re hiring" OR "looking for" OR #cto)',
+        "people": ["startup CTO", "VP Engineering"],
+        "domain": "cto",
+    },
+    "product": {
+        "posts": '(#buildinpublic OR #saas OR #productlaunch OR "just launched" OR "Product Hunt" OR "Show HN")',
+        "people": [],
+        "domain": "product",
+    },
+}
+
+_LOC_ALIASES: dict[str, tuple[str, ...]] = {
+    "bengaluru": ("Bengaluru", "Bangalore"),
+    "bangalore": ("Bengaluru", "Bangalore"),
+    "gurugram": ("Gurugram", "Gurgaon"),
+    "gurgaon": ("Gurugram", "Gurgaon"),
+    "mumbai": ("Mumbai", "Bombay"),
+    "remote": ("Remote", "WFH"),
+}
+
+
+def _loc_expr(location: str) -> str:
+    loc = (location or "").strip()
+    if not loc:
+        return ""
+    aliases = _LOC_ALIASES.get(loc.lower())
+    if aliases:
+        return f"({_or(list(aliases))})"
+    return f'"{loc}"' if " " in loc else loc
+
+
+def target_searches(targets: list[str], keywords: list[str] | None = None,
+                    hashtags: list[str] | None = None, location: str = "") -> list[Search]:
+    """
+    Build dedicated X searches for --companies, --ceo, --cto, --product with optional keywords,
+    hashtags, and location (e.g. Bengaluru/Bangalore, Remote, India).
+    """
+    filters = load_packs().get("filters", "")
+    words = [f'"{w}"' if " " in w else w for w in split_list(keywords or [])][:5]
+    tags = [t for t in (_hashtag(w) for w in split_list(hashtags or [])) if t][:4]
+    loc = (location or "").strip()
+    loc_term = _loc_expr(loc)
+
+    topic_parts = words + tags
+    topic_expr = f"({_or(topic_parts)})" if len(topic_parts) > 1 else (topic_parts[0] if topic_parts else "")
+
+    out: list[Search] = []
+    for t in targets:
+        spec = _TARGET_TEMPLATES.get(t)
+        if not spec:
+            continue
+        # Query 1: target + topic/keywords (or location if no topic) — broad enough to actually return tweets
+        if topic_expr:
+            out.append(Search("latest", _fit(f"{spec['posts']} {topic_expr} {filters}".strip()),
+                              spec["domain"], "custom"))
+        # Query 2: target + location (when location is given) so location-focused posts aren't hidden by keywords
+        if loc_term:
+            out.append(Search("latest", _fit(f"{spec['posts']} {loc_term} {filters}".strip()),
+                              spec["domain"], "custom"))
+        if not topic_expr and not loc_term:
+            out.append(Search("latest", _fit(f"{spec['posts']} {filters}".strip()),
+                              spec["domain"], "custom"))
+
+        for pq in spec["people"]:
+            p_query = f"{pq} {loc}".strip() if loc else pq
+            out.append(Search("people", p_query[:MAX_QUERY_CHARS], spec["domain"], "people"))
+    return out
+
+
 def people_searches(domains: list[str], custom: list[str] | None = None) -> list[Search]:
     """Your own People searches first, then each pack's, taking one from each pack in turn."""
     data = load_packs()

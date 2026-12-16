@@ -82,10 +82,31 @@ def ordered(cfg, args, last_run: dict | None = None, key=None) -> tuple[list[dm.
     return dm.order_searches(posts, last_run, key) + dm.order_searches(persons, last_run, key), warnings
 
 
+def target_flags(args) -> list[str]:
+    """Return active dedicated X target flags from CLI args."""
+    return [name for name in ("companies", "ceo", "cto", "product") if getattr(args, name, False)]
+
+
+def location_arg(args) -> str:
+    return (getattr(args, "location", None) or getattr(args, "city", None) or "").strip()
+
+
 def one_off(args) -> list[dm.Search]:
-    """The searches of --keywords / --hashtags on the command line (comma-separated), or [] without them."""
-    return dm.keyword_searches(dm.split_list(getattr(args, "keywords", None) or ""),
-                               dm.split_list(getattr(args, "hashtags", None) or ""))
+    """The searches of --companies / --ceo / --cto / --product / --keywords / --hashtags / --location."""
+    targets = target_flags(args)
+    kws = dm.split_list(getattr(args, "keywords", None) or "")
+    tags = dm.split_list(getattr(args, "hashtags", None) or "")
+    loc = location_arg(args)
+    if targets:
+        return dm.target_searches(targets, kws, tags, location=loc)
+    searches = dm.keyword_searches(kws, tags)
+    if loc and searches:
+        loc_q = f'"{loc}"' if " " in loc else loc
+        searches = [dm.Search(s.tab, dm._fit(f"{s.query.replace(' lang:en', '')} {loc_q} lang:en"),
+                              s.domain, s.intent) for s in searches]
+    elif loc and not searches:
+        searches = dm.target_searches(["companies", "ceo", "cto"], location=loc)
+    return searches
 
 
 def preview(cfg, args) -> list[dm.Search]:

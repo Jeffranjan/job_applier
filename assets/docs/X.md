@@ -13,6 +13,11 @@ python main.py --profile myname --x-radar --preview-search   # every search and 
 python main.py --profile myname --x-radar                    # post searches + People searches, within the caps
 python main.py --profile myname --x-radar --jobs             # only hiring searches
 python main.py --profile myname --x-radar --people           # only People searches
+python main.py --profile myname --x-radar --companies        # dedicated search for companies hiring
+python main.py --profile myname --x-radar --ceo --cto        # dedicated search for CEOs, founders & CTOs
+python main.py --profile myname --x-radar --product          # dedicated search for product launches & #buildinpublic
+python main.py --profile myname --x-radar --location Bengaluru   # focus searches & scoring on a location
+python main.py --profile myname --x-radar --raw              # zero-AI raw keyword/regex filtering, extraction & sorting
 python main.py --profile myname --x-radar --rescrape         # search again now (ignores the 12 h cooldown), top 10 each
 python main.py --profile myname --x-radar --status           # what's saved, today's caps, why posts were dropped
 python main.py --profile myname --x-radar --scrape-only      # read and save only: no AI, profiles, link checks or company research
@@ -64,13 +69,18 @@ Each search combines a field's words with an **intent**, so it finds posts that 
 | `X_KEYWORDS` | `kubernetes, platform engineer, terraform` | words searched on X (comma-separated, about 5 per search), run first. No quotes needed: a phrase is searched as a phrase (a value that starts with `"` is cut off by the .env reader) |
 | `X_HASHTAGS` | `devopsjobs, hiring, #remotejobs` | hashtags searched on X (comma-separated, `#` optional), run first |
 
-For one run, search only some keywords or hashtags (the settings above and the built-in searches are left out):
+For one run, target companies, CEOs, CTOs, product launches, a location, or specific keywords/hashtags (the built-in domain packs are left out; city aliases like `Bengaluru` → `(Bengaluru OR Bangalore)` are added automatically):
 
 ```bash
 python main.py --profile NAME --x-radar --keywords "kubernetes,platform engineer"
 python main.py --profile NAME --x-radar --hashtags "devopsjobs,hiring"
+python main.py --profile NAME --x-radar --ceo --cto --location "Bengaluru" --keywords "devops,kubernetes" --raw
+python main.py --profile NAME --x-radar --companies --product --location "Remote" --hashtags "hiring,saas" --raw
 python main.py --profile NAME --x-radar --keywords terraform --hashtags devopsjobs --preview-search   # see them first
 ```
+
+- **Raw mode (`--raw` / `--no-ai`):** skips LLM calls and classifies, scores, and sorts posts using deterministic keyword, contact (email/phone/link), target (`ceo`/`cto`/`companies`/`product`), and location rules (`engine/radar/raw_filter.py`). You can run `--x-radar --reanalyse` later if you want AI enrichment on top.
+- **GraphQL + DOM scraping & run summary:** X Radar intercepts `SearchTimeline` JSON responses alongside smooth-scrolled DOM cards to capture full untruncated text and expanded URLs, then prints this run's top discoveries and writes `exports/x_radar[_<profile>]_leads.csv`.
 
 `--x-engage` analyses saved posts that are still waiting for the AI (a run that ended early) before it drafts replies.
 

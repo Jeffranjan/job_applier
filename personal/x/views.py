@@ -253,25 +253,37 @@ def forget_command(handle: str) -> dict:
     return out
 
 
-def show_top_discoveries(limit: int = 10, out_dir: Path | None = None, store=None) -> dict:
-    """Print top act_now / worth_a_look discoveries (role, author, email, phone, links) and export leads CSV."""
+def show_top_discoveries(limit: int = 10, out_dir: Path | None = None, store=None,
+                         post_ids: list[str] | None = None) -> dict:
+    """Print top discoveries (this run's `post_ids` if given, else act_now / worth_a_look) and export CSV."""
     from engine.radar import digest as dg
     from personal.x.database.mongo_handler import XStore
 
     own_store = store is None
     store = store or XStore()
     try:
-        if not hasattr(store, "in_bucket"):
-            return {"shown": 0, "csv": None}
-        top = list(store.in_bucket("act_now", limit))
-        if len(top) < limit:
-            top.extend(store.in_bucket("worth_a_look", limit - len(top)))
+        if post_ids is not None:
+            if not post_ids:
+                log.info(f"{TAG} ℹ️  No new posts found in this run's searches (historical backlog unchanged).")
+                return {"shown": 0, "csv": None}
+            if hasattr(store, "posts"):
+                top = list(store.posts.find({"post_id": {"$in": list(post_ids)}}, {"_id": 0}))
+                top.sort(key=lambda p: -float((p.get("scores") or {}).get("priority") or 0))
+                top = top[:limit]
+            else:
+                top = []
+        else:
+            if not hasattr(store, "in_bucket"):
+                return {"shown": 0, "csv": None}
+            top = list(store.in_bucket("act_now", limit))
+            if len(top) < limit:
+                top.extend(store.in_bucket("worth_a_look", limit - len(top)))
     finally:
         if own_store:
             store.close()
 
     if not top:
-        log.info(f"{TAG} ℹ️  No act_now or worth_a_look discoveries yet.")
+        log.info(f"{TAG} ℹ️  No discoveries to display yet.")
         return {"shown": 0, "csv": None}
 
     folder = out_dir or _export_dir()
@@ -280,7 +292,8 @@ def show_top_discoveries(limit: int = 10, out_dir: Path | None = None, store=Non
     csv_path = dg.write_csv(folder / f"x_radar{'_' + profile if profile else ''}_leads.csv",
                             [dg.row(p) for p in top], dg.CSV_FIELDS)
 
-    log.info(f"\n{TAG} 🎯 Top {len(top)} Discoveries (act_now / worth_a_look):")
+    scope = "This Run's" if post_ids is not None else "Top"
+    log.info(f"\n{TAG} 🎯 {scope} {len(top)} Discoveries:")
     for idx, p in enumerate(top, 1):
         a = p.get("analysis") or {}
         job = a.get("job") or {}

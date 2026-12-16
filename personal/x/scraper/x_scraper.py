@@ -333,15 +333,15 @@ def _wait_for_results(page: Page, card: str, wait_s: float) -> bool:
 
 
 def _scroll(page: Page) -> None:
-    """One scroll, like a person reading: a random 500-900 px in small, smooth wheel steps you can watch."""
-    total = random.randint(500, 900)
+    """Smooth continuous auto-scroll: small micro-wheel steps so X lazy-loads cards naturally."""
+    total = random.randint(550, 950)
     try:
         done = 0
         while done < total:
-            step = min(total - done, random.randint(80, 140))
+            step = min(total - done, random.randint(40, 90))
             page.mouse.wheel(0, step)
             done += step
-            time.sleep(random.uniform(0.05, 0.14))
+            time.sleep(random.uniform(0.03, 0.08))
     except Exception:
         page.evaluate("window.scrollBy({top: 700, behavior: 'smooth'})")
 

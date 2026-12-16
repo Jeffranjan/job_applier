@@ -265,6 +265,39 @@ def analyse_saved(again: bool = False, generate=None, store=None) -> dict:
     return counts
 
 
+def raw_filter_saved(keywords: list[str] | None = None, location: str = "",
+                     targets: list[str] | None = None, store=None) -> dict:
+    """Pure raw-logic filtering, scoring, and sorting without calling any AI API."""
+    from engine.radar.raw_filter import raw_analyse_post
+    from personal.x.database.mongo_handler import XStore
+
+    cfg = XConfig.load()
+    own_store = store is None
+    store = store or XStore()
+    try:
+        posts = store.posts_to_analyse(cfg.MAX_ANALYSE, again=False)
+        if not posts:
+            return {}
+        analyses: dict[str, dict] = {}
+        scored: list[tuple[str, dict]] = []
+        bucket_counts: dict[str, int] = {}
+        for post in posts:
+            res = raw_analyse_post(post, keywords=keywords, location=location, targets=targets)
+            pid = post["post_id"]
+            analyses[pid] = res["analysis"]
+            scored.append((pid, res["scores"]))
+            b = res["bucket"]
+            bucket_counts[b] = bucket_counts.get(b, 0) + 1
+        store.save_analyses(analyses)
+        store.save_scores(scored)
+        log.info(f"[X Radar] ⚡ Raw filter & sort ({len(posts)} posts, no AI): "
+                 + ", ".join(f"{k} {v}" for k, v in sorted(bucket_counts.items())))
+        return bucket_counts
+    finally:
+        if own_store:
+            store.close()
+
+
 def evaluate_analysis(generate=None) -> dict:
     """--eval-analysis: the real AI against the labelled made-up posts (costs about 6 AI calls)."""
     from engine.radar.analyse import evaluate, profile_summary
@@ -750,13 +783,20 @@ def run_x_radar(args) -> RunSummary | None:
         return mark(items, seen_hashes, domains=domains, intent=(tags or {}).get("intent", ""))
 
     scrape_only = getattr(args, "scrape_only", False)
-    assisted_mode = use_assisted_for_radar()
+    raw_mode = bool(getattr(args, "no_ai", False)) or bool(getattr(args, "raw", False))
+    assisted_mode = False if raw_mode else use_assisted_for_radar()
+    targets = collect.target_flags(args)
+    loc = collect.location_arg(args)
+    raw_kws = [k for k in (getattr(args, "keywords", None) or "").split(",") if k.strip()] or list(Config.TARGET_ROLE_KEYWORDS)
 
     def after(page, store, summary: RunSummary) -> None:
-        """While the browser is open: analyse the saved posts, then open the profiles of the authors worth it."""
+        """While the browser is open: analyse/raw-filter the saved posts, then open author profiles."""
         if scrape_only or assisted_mode:
             return                                     # assisted mode runs AI after the browser closes (no idle tab)
-        analyse_saved(store=store)
+        if raw_mode:
+            raw_filter_saved(keywords=raw_kws, location=loc, targets=targets, store=store)
+        else:
+            analyse_saved(store=store)
         if summary.blocked:
             log.info("[X Radar] Author profiles are not opened this run: X showed a check / error page.")
         else:
@@ -774,10 +814,13 @@ def run_x_radar(args) -> RunSummary | None:
         if assisted_mode:
             analyse_saved()
         extract_saved()
-        enrich_saved()
-        score_saved()
+        if not raw_mode:
+            enrich_saved()
+            score_saved()
         handoff_saved(dry_run=bool(getattr(args, "dry_run", False)) or bool(getattr(Config, "DRY_RUN", False)))
-        views.show_top_discoveries()
+        run_post_ids = [p["post_id"] for r in summary.results if r.tab == "latest"
+                        for p in r.items if p.get("post_id")]
+        views.show_top_discoveries(post_ids=run_post_ids)
     drop_old_text()
     return summary
 
