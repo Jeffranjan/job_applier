@@ -133,3 +133,6 @@ cache/
 
 # Company Intel local database (no-MongoDB mode): personal research data
 local/
+
+#miscellanous
+Misc/
