@@ -177,7 +177,7 @@ def _scrape_role_pages(
 ) -> list[dict]:
     """
     Scrape multiple pages of a role listing.
-    Supports global worldwide feed (/role/r/<slug>) as well as remote-specific feed (/role/l/remote/<slug>).
+    Uses Wellfound's remote role feed or its role-and-location feed.
 
     keep(job) -> (ok, reason): the profile's broad role check, applied WHILE scraping. A Wellfound page also
     lists the startups' other openings (sales, design…): those are dropped here. Every page is still read:
@@ -189,68 +189,63 @@ def _scrape_role_pages(
 
     loc = (location_slug or "").strip().lower()
 
-    # Determine URL prefixes based on location preference
-    url_prefixes = []
-    if loc in ("", "worldwide", "global", "all"):
-        # Worldwide: scrape global feed (which includes worldwide & remote)
-        url_prefixes.append(f"{WELLFOUND_BASE}/role/r/{slug}")
-        # Also include remote-specific route for 100% remote coverage
-        url_prefixes.append(f"{WELLFOUND_BASE}/role/l/remote/{slug}")
-    elif loc == "remote":
-        url_prefixes.append(f"{WELLFOUND_BASE}/role/l/remote/{slug}")
+    if loc in ("", "worldwide", "global", "all", "remote"):
+        base_url = f"{WELLFOUND_BASE}/role/r/{slug}"
     else:
-        url_prefixes.append(f"{WELLFOUND_BASE}/role/l/{loc}/{slug}")
+        base_url = f"{WELLFOUND_BASE}/role/l/{slug}/{loc}"
 
-    for base_url in url_prefixes:
-        for pg in range(1, max_pages + 1):
-            if pg == 1:
-                url = base_url
-            else:
-                url = f"{base_url}?page={pg}"
+    for pg in range(1, max_pages + 1):
+        if pg == 1:
+            url = base_url
+        else:
+            url = f"{base_url}?page={pg}"
 
-            log.info(f"[WF Scraper]   Page {pg}: {url}")
-            try:
-                page.goto(url, wait_until="load", timeout=40000)
-                _wait_for_react(page, seconds=7)
+        log.info(f"[WF Scraper]   Page {pg}: {url}")
+        try:
+            response = page.goto(url, wait_until="load", timeout=40000)
+            if response is not None and response.status >= 400:
+                log.warning(f"[WF Scraper]   Page {pg} returned HTTP {response.status}: {url}")
+                break
+            _wait_for_react(page, seconds=7)
 
-                jobs = _parse_apollo_state(page)
-                new  = [j for j in jobs if j["job_id"] not in seen_ids]
-                seen_ids.update(j["job_id"] for j in new)
-                stats["pages"] += 1
-                stats["listings"] += len(new)
-                stats["dated"] += sum(1 for j in new if j.get("posted_at"))
-                kept = []
-                for j in new:
-                    j["role_slug"] = slug
-                    _fill_experience(j)
-                    ok, reason = keep(j) if keep else (True, "")
-                    if ok:
-                        kept.append(j)
-                    else:
-                        stats["skipped"][reason] += 1
-                stats["kept"] += len(kept)
-                all_jobs.extend(kept)
-                if keep:
-                    log.info(f"[WF Scraper]   → {len(new)} listings on page {pg}, "
-                          f"{len(kept)} match your profile ({len(all_jobs)} kept)")
+            jobs = _parse_apollo_state(page)
+            new  = [j for j in jobs if j["job_id"] not in seen_ids]
+            seen_ids.update(j["job_id"] for j in new)
+            stats["pages"] += 1
+            stats["listings"] += len(new)
+            stats["dated"] += sum(1 for j in new if j.get("posted_at"))
+            kept = []
+            for j in new:
+                j["role_slug"] = slug
+                _fill_experience(j)
+                ok, reason = keep(j) if keep else (True, "")
+                if ok:
+                    kept.append(j)
                 else:
-                    log.info(f"[WF Scraper]   → {len(new)} jobs on page {pg} ({len(all_jobs)} total)")
+                    stats["skipped"][reason] += 1
+            stats["kept"] += len(kept)
+            all_jobs.extend(kept)
+            if keep:
+                log.info(f"[WF Scraper]   → {len(new)} listings on page {pg}, "
+                      f"{len(kept)} match your profile ({len(all_jobs)} kept)")
+            else:
+                log.info(f"[WF Scraper]   → {len(new)} jobs on page {pg} ({len(all_jobs)} total)")
 
-            except Exception as e:
-                message = str(e).lower()
-                if ("target page, context or browser has been closed" in message
-                        or "connection closed while reading from the driver" in message
-                        or page.is_closed()):
-                    raise BrowserClosedError("Wellfound browser closed during discovery") from e
-                log.info(f"[WF Scraper]   Page {pg} error: {e}")
-                break
+        except Exception as e:
+            message = str(e).lower()
+            if ("target page, context or browser has been closed" in message
+                    or "connection closed while reading from the driver" in message
+                    or page.is_closed()):
+                raise BrowserClosedError("Wellfound browser closed during discovery") from e
+            log.info(f"[WF Scraper]   Page {pg} error: {e}")
+            break
 
-            if kept and on_page is not None:
-                on_page(kept)
-            # A nonempty page of duplicates can still have unseen listings on later pages.
-            if not jobs:
-                break
-            time.sleep(random.uniform(2, 4))
+        if kept and on_page is not None:
+            on_page(kept)
+        # A nonempty page of duplicates can still have unseen listings on later pages.
+        if not jobs:
+            break
+        time.sleep(random.uniform(2, 4))
 
     return all_jobs
 

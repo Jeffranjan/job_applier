@@ -91,7 +91,7 @@ def test_ago():
 
 
 # ── the scraper reports the dates it found ────────────────────
-BASE = "https://wellfound.com/role/l/remote/devops-engineer"
+BASE = "https://wellfound.com/role/r/devops-engineer"
 
 
 @pytest.fixture

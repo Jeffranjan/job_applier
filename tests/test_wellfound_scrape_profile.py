@@ -44,7 +44,25 @@ def fake_site(monkeypatch):
     return site
 
 
-BASE = "https://wellfound.com/role/l/remote/devops-engineer"
+BASE = "https://wellfound.com/role/r/devops-engineer"
+
+
+def test_location_search_puts_the_role_before_the_location(fake_site):
+    india = "https://wellfound.com/role/l/devops-engineer/india"
+    fake_site.pages = {india: [job("1", "DevOps Engineer")]}
+    results = js.scrape_wellfound_jobs(fake_site.page, ["devops-engineer"], location_slug="India")
+    assert [j["job_id"] for j in results] == ["1"]
+    assert fake_site.visited == [india, f"{india}?page=2"]
+
+
+def test_http_404_is_reported_without_waiting_for_listings(fake_site, monkeypatch, caplog):
+    monkeypatch.setattr(fake_site.page, "goto", Mock(return_value=SimpleNamespace(status=404)))
+    wait = Mock()
+    monkeypatch.setattr(js, "_wait_for_react", wait)
+
+    assert js.scrape_wellfound_jobs(fake_site.page, ["devops-engineer"]) == []
+    assert "HTTP 404" in caplog.text
+    wait.assert_not_called()
 
 
 def test_only_profile_jobs_are_kept_and_reasons_counted(fake_site):
@@ -73,7 +91,7 @@ def test_every_page_is_read_even_after_one_with_nothing_for_the_profile(fake_sit
 
 
 def test_a_page_of_already_seen_jobs_does_not_end_a_role(fake_site):
-    sre = "https://wellfound.com/role/l/remote/site-reliability-engineer"
+    sre = "https://wellfound.com/role/r/site-reliability-engineer"
     fake_site.pages = {BASE: [job("1", "DevOps Engineer"), job("2", "Site Reliability Engineer")],
                        sre: [job("1", "DevOps Engineer"), job("2", "Site Reliability Engineer")],   # same startups
                        sre + "?page=2": [job("7", "Site Reliability Engineer II")]}
@@ -118,7 +136,7 @@ def test_experience_is_parsed_before_the_profile_filter(fake_site):
 
 
 def test_jobs_are_deduplicated_across_role_pages(fake_site):
-    sre = "https://wellfound.com/role/l/remote/site-reliability-engineer"
+    sre = "https://wellfound.com/role/r/site-reliability-engineer"
     fake_site.pages = {BASE: [job("1", "DevOps / SRE Engineer")],
                        sre: [job("1", "DevOps / SRE Engineer"), job("7", "Site Reliability Engineer")]}
     out = js.scrape_wellfound_jobs(fake_site.page, ["devops-engineer", "site-reliability-engineer"],
