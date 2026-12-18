@@ -19,7 +19,7 @@ from engine.core.log import get_logger
 from engine.mail.email_verifier import DNS_TEMPORARY_FAILURE, is_personal_email, verify_email
 from engine.mail.smtp_handler import SMTPHandler
 from personal.linkedin.database.mongo_handler import MongoHandler
-from personal.linkedin.scraper.email_extractor import extract_emails_from_posts
+from personal.linkedin.scraper.email_extractor import extract_emails_from_posts, recipient_first_name
 from personal.linkedin.scraper.linkedin_scraper import BrowserClosedError, run_scraper
 from personal.linkedin.scraper.session_manager import get_authenticated_browser
 
@@ -343,7 +343,8 @@ def run_pipeline(scrape_only: bool = False):
         post_text = record.get("post_text", f"{Config.YOUR_ROLE} job opportunity")
         company = record.get("company", "")
 
-        subject, body = generate_email_content(post_text, company)
+        recruiter_name = recipient_first_name(record.get("poster_name", ""), record["email"])
+        subject, body = generate_email_content(post_text, company, recruiter_name=recruiter_name)
 
         return {
             "email": record["email"],

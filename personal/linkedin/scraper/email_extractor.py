@@ -49,6 +49,20 @@ IGNORED_TLDS = {
 }
 
 
+def recipient_first_name(poster_name: str, email: str) -> str:
+    """Use the post author's first name only for a matching personal mailbox."""
+    name = re.fullmatch(r"([A-Za-z]+)(?: +[A-Za-z]+)* +([A-Za-z]+)", (poster_name or "").strip())
+    local, separator, _ = (email or "").strip().lower().partition("@")
+    if not name or not separator:
+        return ""
+    first, last = (part.lower() for part in name.groups())
+    if first in {"careers", "hiring", "hr", "recruitment", "recruiter", "talent"}:
+        return ""
+    if local in {first + joiner + last for joiner in ("", ".", "-", "_")}:
+        return name.group(1)
+    return ""
+
+
 def extract_emails(text: str) -> list[str]:
     """
     Extract all valid email addresses from given text.
@@ -108,7 +122,7 @@ def extract_emails_from_posts(posts: list[dict]) -> list[dict]:
                 email_records.append({
                     "email": email,
                     "post_url": post.get("post_url", ""),
-                    "post_text": text[:1200],   # Preserve full context up to Ollama prompt limit
+                    "post_text": text[:2400],
                     "poster_name": post.get("poster_name", ""),
                     "poster_profile_url": post.get("poster_profile_url", ""),
                     "company": post.get("company", ""),

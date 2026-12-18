@@ -159,6 +159,39 @@ def test_combined_content_rejects_phone_and_placeholder_subject(monkeypatch):
     assert "98765" not in body
 
 
+def test_linkedin_draft_prompt_uses_projects_and_only_matches_the_recruiter(monkeypatch):
+    from engine.ai import email_writer
+    from personal.linkedin.scraper.email_extractor import extract_emails_from_posts, recipient_first_name
+
+    monkeypatch.setattr(email_writer.Config, "YOUR_PROJECTS", "Demo ERP: Built tenant isolation with PostgreSQL.")
+    monkeypatch.setattr(email_writer.Config, "YOUR_SKILLS", "TypeScript, PostgreSQL")
+    monkeypatch.setattr(email_writer.Config, "YOUR_EXPERIENCE", "2+ years")
+    monkeypatch.setattr(email_writer.Config, "RELEVANT_EXPERIENCE", "3 Years")
+    prompts = []
+
+    def fake(prompt, **kwargs):
+        prompts.append(prompt)
+        return "SUBJECT: Full Stack Engineer for the product team\n---BODY---\n" + GOOD_BODY, "gemini"
+
+    monkeypatch.setattr(email_writer, "generate_with_provider", fake)
+    post = "Hiring a full stack engineer. " + "x " * 650 + "Build PostgreSQL tenant isolation."
+    post += " alex.rao@example.org or careers@example.org"
+    records = extract_emails_from_posts([{"poster_name": "Alex Rao", "post_text": post}])
+    for record in records:
+        name = recipient_first_name(record["poster_name"], record["email"])
+        email_writer.generate_email_content(record["post_text"], recruiter_name=name)
+
+    named, shared_mailbox = prompts
+    assert "Start the body with this exact line: Hi Alex," in named
+    assert "Start the body with this exact line: Hi there," in shared_mailbox
+    assert "Hi Alex," not in shared_mailbox
+    assert "Build PostgreSQL tenant isolation." in named
+    assert "Demo ERP: Built tenant isolation with PostgreSQL." in named
+    assert "TypeScript, PostgreSQL" in named
+    assert "with 2+ years of experience" in named
+    assert "Relevant experience reported by candidate: 3 Years" in named
+
+
 # ── integration: Naukri screening answers ──
 def test_naukri_screening_answer_guard():
     from personal.naukri.scraper.screening import screening_answer_is_safe

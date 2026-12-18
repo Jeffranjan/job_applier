@@ -15,11 +15,23 @@ from engine.core.log import get_logger
 
 log = get_logger(__name__)
 
+FIT_RULES = """- Open with one specific responsibility, requirement, or product from the post, in your own words.
+- Connect that detail to the strongest supplied project or achievement. Explain what the candidate built and why it is relevant.
+- If no project fits, use one or two supplied skills that actually match the post. Do not list the whole stack.
+- Use the actual advertised role, even if it differs from the candidate's preferred title. Omit the company if the
+  listing metadata is only a headline or if the post does not clearly tie the company to this opening.
+- Treat overall and relevant experience as separate profile facts. Use at most one duration when it helps.
+  Never attribute the full duration to an individual skill or project.
+- Do not claim a missing requirement, infer results from a tool name, or invent responsibilities, metrics, or connections.
+- If the post is sparse, keep the email brief and use the role and a confirmed skill that fits."""
+
 
 # Email body prompt: domain-agnostic, driven by the active candidate profile
 BODY_PROMPT = """You are {name}, a {role} with {experience} of experience.
-{education_line}{value_prop_line}{track_line}Your core skills and competencies: {skills}
-Target Company (if known): {company}
+{education_line}{value_prop_line}{projects_line}{track_line}Your core skills and competencies: {skills}
+Relevant experience reported by candidate: {relevant_experience}
+Listing metadata:
+{company}
 
 A recruiter or hiring manager posted this opportunity on {source}:
 {post_text}
@@ -30,8 +42,7 @@ Write a polished, concise, and professional job application email directly to th
 
 Follow this structure:
 1. GREETING:
-   - "Hi [Recruiter Name]," if their name is clearly stated in the post.
-   - Otherwise, "Hi there,"
+   - Start with "Hi there,". Use a name only when the recipient's identity has been supplied separately.
 
 2. OPENING & HOOK:
    - Start with a concrete responsibility, product, or problem from the listing, or a confirmed skill that relates to it.
@@ -39,9 +50,7 @@ Follow this structure:
    - If the listing is sparse, use the role title and the most relevant confirmed skill.
 
 3. VALUE PROPOSITION & RELEVANT FIT:
-   - Write 1-2 short, impactful paragraphs connecting your {experience} of experience as a {role} directly to what the post asks for.
-   - Connect that detail to one or two relevant skills or accomplishments from your profile.
-   - A skill alone does not imply you have delivered a similar project.
+{fit_rules}
 
 4. ALIGNMENT & CALL TO ACTION:
    - Express enthusiasm to contribute to their team's goals and mention that your updated resume is attached for their review.
@@ -74,7 +83,7 @@ Applicant Profile:
 
 DESIGN INSTRUCTIONS:
 - Make the role easy to recognize. Include one relevant skill, hiring priority, or company name when it adds useful context.
-- Write the subject for this specific listing. Omit details you cannot verify from the supplied information.
+- Use the advertised title and the post's language. Omit details you cannot verify from the supplied information.
 - Length: 6 to 11 words. (Under 80 characters).
 - FORBIDDEN: NO spam buzzwords ("Urgent", "Excited", "Hire me", "Greetings"), NO exclamation marks, NO all-caps words except domain acronyms.
 - Output ONLY the final subject line text. NO quotation marks. NO explanation.
@@ -83,8 +92,11 @@ Subject Line:"""
 
 
 COMBINED_PROMPT = """You are {name}, a {role} with {experience} of experience.
-{education_line}{value_prop_line}{track_line}Your core skills and competencies: {skills}
-Target Company (if known): {company}
+{education_line}{value_prop_line}{projects_line}{track_line}Your core skills and competencies: {skills}
+Relevant experience reported by candidate: {relevant_experience}
+Listing metadata:
+{company}
+The recipient greeting is predetermined. Start the body with this exact line: {greeting}
 
 A recruiter or hiring manager posted this opportunity on {source}:
 {post_text}
@@ -95,17 +107,13 @@ Write BOTH a polished subject line AND a concise, professional job application e
 
 SUBJECT RULES:
 - 6 to 11 words, under 80 characters, NO quotation marks, NO exclamation marks.
-- Make the role easy to recognize. Include one relevant skill, hiring priority, or company name when it adds useful context.
+- Use the advertised title. Include a relevant skill or confirmed company name when it adds useful context.
 
 BODY RULES:
-1. GREETING: "Hi [Recruiter Name]," if stated in the post, otherwise "Hi there,"
-2. OPENING: Start with a concrete responsibility, product, or problem from the listing, or a confirmed skill that relates to it.
-   Avoid stock openings such as "I am writing to apply," "I'd like to express my interest," and "I came across your post."
-   If the listing is sparse, use the role title and the most relevant confirmed skill.
-3. VALUE PROPOSITION: Explain how one or two supplied skills or accomplishments relate to that detail.
-   Reflect your {experience} accurately. A skill alone does not imply you have delivered a similar project.
-4. ALIGNMENT & CTA: Close by expressing alignment and mentioning your updated resume is attached for review.
-5. FORBIDDEN: Do NOT include spam words ({spam_words}), URLs, exclamation marks, or a sign-off like "Best regards" (the system appends your signature automatically).
+{fit_rules}
+- Keep it to 2 or 3 short paragraphs. Avoid stock openings and generic praise.
+- Close with a simple invitation to talk and mention the attached resume.
+- Omit spam words ({spam_words}), URLs, exclamation marks, and sign-offs. The system appends the signature.
 
 FORMAT YOUR OUTPUT EXACTLY AS:
 SUBJECT: <subject line here>
@@ -124,11 +132,16 @@ def _profile_prompt_context(post_text: str = "") -> dict[str, str]:
         )
 
     track_line = ai_guidance(post_text)       # your own tone guide from profiles/<name>/email_templates.json
+    projects = [part.strip() for part in re.split(r"[;\n]", Config.YOUR_PROJECTS or "") if part.strip()]
+    project_lines = "\n".join(f"- {project[:300]}" for project in projects[:6])
 
     return {
         "education_line": edu,
         "value_prop_line": vp,
+        "projects_line": f"Candidate projects:\n{project_lines}\n" if project_lines else "",
         "track_line": track_line,
+        "relevant_experience": Config.RELEVANT_EXPERIENCE or Config.YOUR_EXPERIENCE,
+        "fit_rules": FIT_RULES,
     }
 
 
@@ -162,8 +175,8 @@ def generate_email_body(post_text: str, company: str = "", source: str = "Linked
         role=Config.YOUR_ROLE,
         experience=Config.YOUR_EXPERIENCE,
         skills=Config.YOUR_SKILLS or Config.YOUR_ROLE,
-        company=neutralize(company, 80) or "unknown",
-        post_text=fence("job_post", post_text, 1200),
+        company=fence("listing_metadata", company, 120),
+        post_text=fence("job_post", post_text, 2400),
         untrusted_note=UNTRUSTED_NOTE,
         source=source or "a job board",
         spam_words=", ".join(SPAM_WORDS[:12]),
@@ -207,7 +220,7 @@ def generate_subject_line(post_text: str, company: str = "") -> str:
         role=Config.YOUR_ROLE,
         experience=Config.YOUR_EXPERIENCE,
         skills=Config.YOUR_SKILLS,
-        company=neutralize(company, 80) or "your team",
+        company=fence("listing_metadata", company, 120),
     )
 
     subject, used_provider = generate_with_provider(prompt, max_tokens=60, temperature=0.6, purpose="email",
@@ -233,20 +246,25 @@ def generate_subject_line(post_text: str, company: str = "") -> str:
     return subject
 
 
-def generate_email_content(post_text: str, company: str = "", source: str = "LinkedIn") -> tuple[str, str]:
+def generate_email_content(
+    post_text: str, company: str = "", source: str = "LinkedIn", *, recruiter_name: str = "",
+) -> tuple[str, str]:
     """
     Generate BOTH subject line and email body in a single LLM request.
     Tries primary provider first, then AI_FALLBACK_PROVIDER (e.g. Gemini), then DevOps templates.
     Returns: (subject, body)
     """
     ctx = _profile_prompt_context(post_text)
+    first_name = neutralize(recruiter_name, 40)
+    greeting = f"Hi {first_name}," if first_name.isalpha() else "Hi there,"
     prompt = COMBINED_PROMPT.format(
         name=Config.YOUR_NAME,
         role=Config.YOUR_ROLE,
         experience=Config.YOUR_EXPERIENCE,
         skills=Config.YOUR_SKILLS or Config.YOUR_ROLE,
-        company=neutralize(company, 80) or "your team",
-        post_text=fence("job_post", post_text, 1200),
+        company=fence("listing_metadata", company, 120),
+        greeting=greeting,
+        post_text=fence("job_post", post_text, 2400),
         untrusted_note=UNTRUSTED_NOTE,
         source=source or "a job board",
         spam_words=", ".join(SPAM_WORDS[:12]),
