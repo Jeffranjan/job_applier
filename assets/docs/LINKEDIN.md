@@ -98,6 +98,16 @@ python main.py --profile devops --dedupe-posts             # clean up
 - The removed copies are written to `exports/duplicate_posts_backup_<database>_<time>.json` first, and the run is logged in `logs/`.
 - Only saved posts change: emails, sent history and replies are untouched. A database shared by several profiles is cleaned once for all of them. Run it while no LinkedIn run is going.
 
+## Role guardrail: only your roles, or similar ones
+Before any email is drafted, each lead's post is checked again. A post that names the role it hires for ("Hiring a Frontend Developer…") is emailed only if that role is yours or a similar one. That holds even when it mentions one of your skills in passing ("Docker is a plus"), and it applies to your saved backlog (`--email-only`) too.
+- **Your roles:** the titles in `YOUR_ROLE` and the job titles in `TARGET_ROLE_KEYWORDS`.
+- **Similar:** the same role family or a related one, such as DevOps ~ SRE ~ Platform ~ Cloud ~ Infrastructure ~ MLOps, Backend ~ Full Stack ~ Frontend, or Data Engineer ~ ML ~ Data Analyst. A tech word in a title points to its family ("AWS Engineer" → DevOps/Cloud, "Python Developer" → Backend).
+- **Never similar:** sales, marketing, HR / recruiting, content and accounting titles stay off-target even when they name a tech word ("AWS Sales Executive"), unless your own role has that word.
+- A post hiring for several roles is emailed if one of them fits. A post that names no role title is left to the keyword check, as before.
+- `SIMILAR_ROLES=backend,python developer` in `profile.env` adds roles you'd take; `ROLE_GUARDRAIL=false` turns the check off. The log shows each skipped lead and why.
+
+When a post asks for more years than your `YOUR_EXPERIENCE` (its minimum is above yours, e.g. "3-5 years" with 2), the email adds one honest sentence: slightly less formal experience, strong hands-on potential. Inside the range ("1-3 years") or under a ceiling ("up to 4 years") it adds nothing. "Up to 4 years" is now read as a ceiling everywhere, so such posts are no longer rejected as needing 4+ years.
+
 ## 📇 A person's email from their profile (`--find-email`)
 Give one LinkedIn profile (or a few, or a file of them); the bot opens each one in turn and keeps an email only where the person shows it. No LinkedIn API, no paid lookup service, nothing guessed.
 ```shell

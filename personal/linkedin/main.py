@@ -81,6 +81,31 @@ def incremental_options(db) -> dict:
     return {"date_filter_for": date_filter_for, "known": known}
 
 
+def relevant_pending(pending: list[dict]) -> list[dict]:
+    """
+    The role guardrail before sending: only leads whose post hires for your role or a similar one (and fits your
+    years, seniority and --k8s) are kept. Checked again right before sending, so a backlog saved under older rules,
+    or a post without its text, is never emailed.
+    """
+    kept: list[dict] = []
+    skipped: list[tuple[str, str]] = []
+    for r in pending:
+        ok, reason = is_job_relevant(r.get("post_text", ""))
+        if ok:
+            kept.append(r)
+        else:
+            skipped.append((r.get("email", "?"), reason))
+    if skipped:
+        label = "Kubernetes filter" if Config.KUBERNETES_MODE else "Role guardrail"
+        log.info(f"[Pipeline] 🛡️  {label}: {len(kept)}/{len(pending)} pending email(s) fit your roles "
+                 f"({len(skipped)} skipped: other roles, seniority or years)")
+        for email, reason in skipped[:5]:
+            log.info(f"[Pipeline]     ⏭️  Skipped {email}: {reason}")
+        if len(skipped) > 5:
+            log.info(f"[Pipeline]     … and {len(skipped) - 5} more")
+    return kept
+
+
 def print_banner():
     log.info("""
 ╔══════════════════════════════════════════════════════════╗
@@ -322,13 +347,8 @@ def run_pipeline(scrape_only: bool = False):
     else:
         pending_emails = db.get_pending_emails()
 
-    if Config.KUBERNETES_MODE and pending_emails:
-        before = len(pending_emails)
-        pending_emails = [
-            r for r in pending_emails
-            if is_job_relevant(r.get("post_text", ""))[0]
-        ]
-        log.info(f"[Pipeline] ☸️  Kubernetes filter: {len(pending_emails)}/{before} pending email(s) are Kubernetes roles")
+    if pending_emails:
+        pending_emails = relevant_pending(pending_emails)
 
     # Never email an address that was already emailed by ANY platform/profile (before spending AI calls)
     if pending_emails:

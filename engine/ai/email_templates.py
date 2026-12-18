@@ -13,7 +13,9 @@ appends the verified signature.
 import json
 import os
 import random
+import re
 
+from engine.ai.relevance_filter import extract_required_experience
 from engine.core.config import PROFILES_DIR, Config
 from engine.core.log import get_logger
 
@@ -186,7 +188,7 @@ def fallback_email_body(post_text: str = "") -> str:
     if tpl:
         body = _profile_body(post_text, tpl)
         if body:
-            return body
+            return ensure_experience_note(body, post_text)
 
     template = random.choice(_FALLBACK_BODIES)
     value_line = f"{Config.YOUR_VALUE_PROPOSITION.strip()} " if Config.YOUR_VALUE_PROPOSITION.strip() else ""
@@ -196,7 +198,69 @@ def fallback_email_body(post_text: str = "") -> str:
         top_skills=", ".join(_top_skills(8, post_text)),
         value_line=value_line,
     )
-    return body
+    return ensure_experience_note(body, post_text)
+
+
+def candidate_experience_years() -> float | None:
+    """Your years of experience from YOUR_EXPERIENCE: "2 years", "1.5 yrs", "1 year 6 months", "18 months", "fresher"."""
+    raw = (Config.YOUR_EXPERIENCE or "").strip().lower()
+    if not raw:
+        return None
+    years = re.search(r"(\d+(?:\.\d+)?)\s*\+?\s*(?:years?|yrs?|y\b)", raw)
+    months = re.search(r"(\d+(?:\.\d+)?)\s*(?:months?|mos?\b|m\b)", raw)
+    if years or months:
+        return round((float(years.group(1)) if years else 0.0) + (float(months.group(1)) / 12 if months else 0.0), 2)
+    m = re.search(r"(\d+(?:\.\d+)?)", raw)
+    if m:
+        return float(m.group(1))
+    if any(w in raw for w in ("fresher", "entry", "intern", "graduate")):
+        return 0.0
+    return None
+
+
+def needs_experience_note(post_text: str = "") -> bool:
+    """True when the post's minimum years are above yours ("3-5 years" with 2). Within the range ("1-3 years" with 2)
+    or a ceiling ("up to 4 years") needs no note."""
+    if not post_text or not post_text.strip():
+        return False
+    cand = candidate_experience_years()
+    if cand is None:
+        return False
+    req_min = extract_required_experience(post_text).get("min_years")
+    return req_min is not None and req_min > cand
+
+
+def experience_stretch_guidance(post_text: str = "") -> str:
+    """Prompt instruction when a relevant post asks for more experience than Config.YOUR_EXPERIENCE."""
+    if not needs_experience_note(post_text):
+        return ""
+    return (
+        f"Experience Note: This post asks for more experience than your {Config.YOUR_EXPERIENCE}. "
+        "Include ONE honest, confident sentence noting that while you have slightly less formal experience, "
+        "you bring strong hands-on potential and can reliably deliver the work."
+    )
+
+
+def ensure_experience_note(body: str, post_text: str = "") -> str:
+    """Append an honest lower-experience/high-potential sentence if the post asks for higher experience."""
+    if not body or not needs_experience_note(post_text):
+        return body
+    low = body.lower()
+    already = (
+        "less experience", "less formal experience", "fewer years",
+        "strong potential", "strong hands-on potential", "deliver the work",
+        "capable of delivering", "bridge the gap",
+    )
+    if any(k in low for k in already):
+        return body
+    sentence = (
+        "While I may have slightly less formal experience than listed, I bring strong hands-on potential "
+        "and am confident in my ability to deliver the work effectively."
+    )
+    paras = [p for p in body.strip().split("\n\n") if p.strip()]
+    if len(paras) >= 2 and len(paras[-1].split()) <= 30:       # keep the closing line last
+        return "\n\n".join([*paras[:-1], sentence, paras[-1]])
+    return body.rstrip() + "\n\n" + sentence
 
 
 def ensure_availability_line(body: str) -> str:
