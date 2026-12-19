@@ -49,20 +49,6 @@ IGNORED_TLDS = {
 }
 
 
-def recipient_first_name(poster_name: str, email: str) -> str:
-    """Use the post author's first name only for a matching personal mailbox."""
-    name = re.fullmatch(r"([A-Za-z]+)(?: +[A-Za-z]+)* +([A-Za-z]+)", (poster_name or "").strip())
-    local, separator, _ = (email or "").strip().lower().partition("@")
-    if not name or not separator:
-        return ""
-    first, last = (part.lower() for part in name.groups())
-    if first in {"careers", "hiring", "hr", "recruitment", "recruiter", "talent"}:
-        return ""
-    if local in {first + joiner + last for joiner in ("", ".", "-", "_")}:
-        return name.group(1)
-    return ""
-
-
 def extract_emails(text: str) -> list[str]:
     """
     Extract all valid email addresses from given text.

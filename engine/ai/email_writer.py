@@ -96,7 +96,7 @@ COMBINED_PROMPT = """You are {name}, a {role} with {experience} of experience.
 Relevant experience reported by candidate: {relevant_experience}
 Listing metadata:
 {company}
-The recipient greeting is predetermined. Start the body with this exact line: {greeting}
+{greeting_instruction}
 
 A recruiter or hiring manager posted this opportunity on {source}:
 {post_text}
@@ -162,6 +162,27 @@ def _subject_is_safe(subject: str, provider: str = "ai") -> bool:
         log.info(f"[{(provider or 'ai').upper()}] 🛡️  Guardrail rejected AI subject ({'; '.join(problems)}) — using fallback subject")
         return False
     return True
+
+
+def _named_greeting(name: str) -> str:
+    clean_name = neutralize(name, 80)
+    parts = clean_name.split()
+    if not parts or len(parts) > 5:
+        return ""
+    if any(not part.replace("-", "").replace("'", "").replace("’", "").isalpha() for part in parts):
+        return ""
+    if parts[0].casefold() in {"careers", "hiring", "hr", "linkedin", "recruiter", "recruitment", "talent", "unknown"}:
+        return ""
+    if output_problems(clean_name):
+        return ""
+    return f"Hi {parts[0]},"
+
+
+def _with_greeting(body: str, greeting: str) -> str:
+    if not greeting:
+        return body
+    body = re.sub(r"\A(?:hi|hello|dear)\b[^\n]*[,!]\s*(?:\n|$)", "", body, count=1, flags=re.IGNORECASE)
+    return f"{greeting}\n\n{body.lstrip()}"
 
 
 def generate_email_body(post_text: str, company: str = "", source: str = "LinkedIn") -> str:
@@ -255,15 +276,18 @@ def generate_email_content(
     Returns: (subject, body)
     """
     ctx = _profile_prompt_context(post_text)
-    first_name = neutralize(recruiter_name, 40)
-    greeting = f"Hi {first_name}," if first_name.isalpha() else "Hi there,"
+    greeting = _named_greeting(recruiter_name)
+    greeting_instruction = (
+        f"Start the body with this exact line: {greeting}" if greeting else
+        'Greet a recruiter by first name only if the post clearly names them as the contact. Otherwise use "Hi there,".'
+    )
     prompt = COMBINED_PROMPT.format(
         name=Config.YOUR_NAME,
         role=Config.YOUR_ROLE,
         experience=Config.YOUR_EXPERIENCE,
         skills=Config.YOUR_SKILLS or Config.YOUR_ROLE,
         company=fence("listing_metadata", company, 120),
-        greeting=greeting,
+        greeting_instruction=greeting_instruction,
         post_text=fence("job_post", post_text, 2400),
         untrusted_note=UNTRUSTED_NOTE,
         source=source or "a job board",
@@ -277,7 +301,7 @@ def generate_email_content(
 
     if not raw:
         log.warning("[AI] ⚠️  All AI providers unavailable — using profile fallback template")
-        return fallback_subject(company, post_text), fallback_email_body(post_text)
+        return fallback_subject(company, post_text), _with_greeting(fallback_email_body(post_text), greeting)
 
     subject_raw = ""
     body_raw = ""
@@ -316,4 +340,4 @@ def generate_email_content(
             body = fallback_email_body(post_text)
 
     log.info(f"[{used_provider.upper()}] Drafted ({len(body.split())} words) via {provider_label} | Subject: '{subject}'")
-    return subject, body
+    return subject, _with_greeting(body, greeting)
