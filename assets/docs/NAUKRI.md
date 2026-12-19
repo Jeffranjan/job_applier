@@ -11,6 +11,15 @@ Requires a saved Naukri session (`python scripts/naukri_login.py --profile devop
 
 **Newest jobs first (default):** each search opens on Naukri's **Sort by: Date**, so the newest jobs are read first. Applying also goes newest first. Every job's posted label ("Just Now", "3 Days Ago") is turned into a posting time when its card is read, and the apply queue is ordered by it. Your daily quota goes to the freshest jobs, including saved jobs in `--apply-only` runs. The log shows each job's age (`[Apply] [1/20] DevOps Engineer @ Acme · posted 2 hours ago`). If Naukri ever shows a different sort on the results page, the log says so, and applying still goes newest first. `NAUKRI_SORT=relevance` in your `profile.env` switches back to Naukri's own ranking and the saved order. How far back a search goes is `NAUKRI_FRESHNESS_DAYS` (e.g. `7`).
 
+**Jobs to apply on the company site:** Naukri can't apply for you when a job says "Apply on company site" (logged as `External ATS`). The bot reads where that button leads: the link, or the tab it opens, which is closed straight away with nothing filled in. At the end of the run it lists every such job with the company's apply link and the Naukri page:
+```
+  🔗 APPLY ON THE COMPANY SITE YOURSELF (2)
+   1. DevOps Engineer @ Acme · Pune · posted 2 days ago
+      Company site : https://careers.acme.io/jobs/42
+      Naukri page  : https://www.naukri.com/job-listings-...
+```
+Every company-site job saved so far, from all runs (newest first), is also written to `exports/naukri_external_apply[_<profile>].csv`. When the company link can't be read, the Naukri page's button still leads there.
+
 **One place per run (`--location`):**
 ```shell
 python main.py --naukri --profile devops --location Pune
