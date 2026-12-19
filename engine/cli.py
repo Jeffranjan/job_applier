@@ -148,7 +148,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--product", action="store_true",
                         help="X Radar: dedicated search for product launches, SaaS & #buildinpublic")
     parser.add_argument("--location", type=str, default=None,
-                        help="X Radar: focus searches & scoring on a location (e.g. Bengaluru, Remote, India)")
+                        help="X Radar: focus searches & scoring on a location (e.g. Bengaluru, Remote, India). "
+                             "Naukri: search and apply only to jobs in these places this run "
+                             "(e.g. Pune or \"Bangalore, remote\"; replaces NAUKRI_LOCATIONS)")
     parser.add_argument("--raw", action="store_true",
                         help="X Radar: use pure raw keyword/regex filtering, extraction & sorting without AI")
     parser.add_argument("--reanalyse", action="store_true",
@@ -436,11 +438,13 @@ def _route(args: argparse.Namespace) -> None:
     if (args.jobs or args.people or args.reanalyse or args.eval_analysis or args.x_list or args.calibrate
             or args.digest or args.trends or args.entity or args.x_export or args.forget
             or (args.hashtags and not args.x_trends)
-            or args.companies or args.ceo or args.cto or args.product or args.location or args.raw) \
+            or args.companies or args.ceo or args.cto or args.product or args.raw
+            or (args.location and not args.naukri)) \
             and not args.x_radar:
         log.error("[CLI ERROR] --jobs / --people / --hashtags / --companies / --ceo / --cto / --product / "
-                  "--location / --raw / --reanalyse / --eval-analysis / --list / --calibrate / --digest / "
-                  "--trends / --entity / --export / --forget are for X Radar: add --x-radar")
+                  "--raw / --reanalyse / --eval-analysis / --list / --calibrate / --digest / "
+                  "--trends / --entity / --export / --forget are for X Radar: add --x-radar "
+                  "(--location works with --x-radar or --naukri)")
         sys.exit(2)
     if (args.approve is not None or args.reject) and not args.x_engage:
         log.error("[CLI ERROR] --approve / --reject are for X replies: add --x-engage")

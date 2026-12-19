@@ -156,6 +156,11 @@ def run_pipeline(args=None):
     if getattr(args, "no_email", False):
         Config.SEND_EMAILS = False
     run_limit = getattr(args, "limit", None)  # per-run cap; the 24h quota still applies
+    from personal.naukri.locations import job_in, parse_locations
+    run_places = parse_locations(getattr(args, "location", None))   # --location: this run's places only
+    if run_places:
+        Config.LOCATIONS = run_places
+        log.info(f"[Naukri] 📍 This run: jobs in {', '.join(run_places)} only (--location; NAUKRI_LOCATIONS not used)")
     if getattr(args, "headed", False):
         Config.HEADLESS = False
 
@@ -254,6 +259,10 @@ def run_pipeline(args=None):
                 relevant.append(j)
             else:
                 skipped += 1
+        if run_places:
+            before = len(relevant)
+            relevant = [j for j in relevant if job_in(j, run_places)]
+            log.info(f"[Filter] 📍 {len(relevant)}/{before} of them are in {', '.join(run_places)} (--location)")
         relevant_ids = {j.get("job_id") for j in relevant}
         log.info(f"[Filter] 🎯 {len(relevant)} jobs match your profile ({skipped} skipped)")
 
@@ -456,6 +465,9 @@ def parse_args(argv=None) -> argparse.Namespace:
     parser.add_argument("--kubernetes", "--k8s", dest="kubernetes", action="store_true",
                         help="Kubernetes roles only (K8s search keywords + K8s relevance filter)")
     parser.add_argument("--status", "--stats", action="store_true", help="Show Naukri DB stats and exit")
+    parser.add_argument("--location", type=str, default=None,
+                        help="Only jobs in these places this run, e.g. Pune or \"Bangalore, remote\" "
+                             "(replaces NAUKRI_LOCATIONS; also limits --apply-only to saved jobs there)")
     return parser.parse_args(argv)
 
 

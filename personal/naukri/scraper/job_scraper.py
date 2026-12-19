@@ -49,16 +49,19 @@ def _build_search_url(
     kw_slug = re.sub(r"[^a-zA-Z0-9]+", "-", keyword.strip().lower()).strip("-")
     loc_slug = re.sub(r"[^a-zA-Z0-9]+", "-", location.strip().lower()).strip("-") if location else ""
 
-    # If location is provided and not global/all
-    if loc_slug and loc_slug not in ("all", "global", "worldwide"):
+    remote = loc_slug in ("remote", "wfh", "work-from-home")
+    # If location is provided and not global/all (remote: Naukri's work-from-home filter, not a city page)
+    if loc_slug and not remote and loc_slug not in ("all", "global", "worldwide"):
         base = f"https://www.naukri.com/{kw_slug}-jobs-in-{loc_slug}"
     else:
         base = f"https://www.naukri.com/{kw_slug}-jobs"
 
     params = [f"k={urllib.parse.quote(keyword.strip())}"]
 
-    if loc_slug and loc_slug not in ("all", "global", "worldwide"):
+    if loc_slug and not remote and loc_slug not in ("all", "global", "worldwide"):
         params.append(f"l={urllib.parse.quote(loc_slug)}")
+    if remote:
+        params.append("wfhType=2")
 
     # Experience filter
     if max_exp is not None and max_exp > 0:
