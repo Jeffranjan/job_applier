@@ -220,10 +220,13 @@ def _has(text_words: str, phrases) -> bool:
     return any(f" {p} " in text_words for p in phrases)
 
 
-def _families(text: str, with_tech: bool = True) -> set[str]:
+def _families(text: str, with_tech: bool = True, first_only: bool = False) -> set[str]:
+    """The role families a text names. first_only: just the first (your "devsecops" keyword is DevOps, not also
+    Security; your "mlops" is DevOps, not also ML), so your own list doesn't widen what counts as similar."""
     w = _words(text)
-    return {fam for fam, (roles, techs) in _ROLE_FAMILIES.items()
-            if _has(w, roles) or (with_tech and _has(w, techs))}
+    fams = [fam for fam, (roles, techs) in _ROLE_FAMILIES.items()
+            if _has(w, roles) or (with_tech and _has(w, techs))]
+    return set(fams[:1] if first_only else fams)
 
 
 def _role_titles(text: str) -> list[str]:
@@ -239,23 +242,52 @@ def _profile_scope() -> tuple[list[str], set[str], set[str]]:
     phrases = [p.lower() for p in Config.role_phrases()]
     extra = [s.strip().lower() for s in (Config.setting("SIMILAR_ROLES", "") or "").split(",") if s.strip()]
     keywords = [k.lower() for k in Config.TARGET_ROLE_KEYWORDS if k and k.strip()]
-    fams = set().union(*(_families(p) for p in phrases + extra), *(_families(k, with_tech=False) for k in keywords))
+    fams = set().union(*(_families(p, first_only=True) for p in phrases),
+                       *(_families(e) for e in extra),
+                       *(_families(k, with_tech=False, first_only=True) for k in keywords))
     fams |= set().union(*(_RELATED_FAMILIES.get(f, set()) for f in list(fams)))
     titles = phrases + extra + [k for k in keywords if " " in k or _families(k, with_tech=False)]
     return titles, fams, Config.own_title_words() | {w for e in extra for w in e.split()}
 
 
-def _title_fits(title: str, titles: list[str], fams: set[str], own_words: set[str]) -> bool:
+def _title_fits(title: str, titles: list[str], fams: set[str], own_words: set[str], unknown_ok: bool = False) -> bool:
     w = _words(title)
     funcs = [f for f in _FUNCTION_WORDS if f" {f} " in w and not set(f.split()) <= own_words]
     if funcs:
         return False                                      # a sales / HR / content… title, whatever tech it names
-    if any(_has(w, [re.sub(r"[^a-z0-9+#]+", " ", t).strip()]) for t in titles if t):
-        return True                                       # your own title, or one you listed
     tf = _families(title)
+    listed = [t for t in titles if t and _has(w, [re.sub(r"[^a-z0-9+#]+", " ", t).strip()])]
+    if listed:                                            # your own title, or one you listed…
+        generic = all(_has(_words(t), _GENERIC_SOFTWARE) for t in listed)
+        return not (generic and tf and not tf & fams)     # …but "Software Engineer, Frontend" isn't DevOps
     if tf & fams:
         return True                                       # the same or a related role family
-    return bool(_has(w, _GENERIC_SOFTWARE) and fams & {"backend", "frontend", "fullstack", "mobile"})
+    if tf:
+        return False                                      # a role family that isn't yours
+    if _has(w, _GENERIC_SOFTWARE):
+        return bool(fams & {"backend", "frontend", "fullstack", "mobile"}) or unknown_ok
+    return unknown_ok                                     # no family named ("Founding Engineer"): your call
+
+
+def _guardrail_on() -> bool:
+    return (Config.setting("ROLE_GUARDRAIL", "true") or "true").strip().lower() not in ("false", "0", "no", "off")
+
+
+def role_title_check(title: str, extra_titles: list[str] | None = None, unknown_ok: bool = True) -> tuple[bool, str]:
+    """
+    Is this job title one of your roles or a similar one? For boards with a real job title (Wellfound).
+    Your roles: YOUR_ROLE, TARGET_ROLE_KEYWORDS, SIMILAR_ROLES and extra_titles (e.g. WF_TITLE_KEYWORDS); similar:
+    the same or a related role family. A title naming no family ("Founding Engineer") passes when unknown_ok.
+    """
+    if not _guardrail_on():
+        return True, "role guardrail off (ROLE_GUARDRAIL=false)"
+    titles, fams, own_words = _profile_scope()
+    titles = titles + [t.strip().lower() for t in extra_titles or [] if t and t.strip()]
+    if not titles and not fams:
+        return True, "no roles in your profile to compare with"
+    if _title_fits(title or "", titles, fams, own_words, unknown_ok=unknown_ok):
+        return True, "your role or a similar one"
+    return False, "not your role or a similar one (SIMILAR_ROLES adds roles, ROLE_GUARDRAIL=false turns this off)"
 
 
 def _is_off_domain_role_title(post_text: str) -> str | None:
@@ -266,7 +298,7 @@ def _is_off_domain_role_title(post_text: str) -> str | None:
     A post that names no role title, or names one that fits anywhere in it (a post hiring for several roles), passes.
     ROLE_GUARDRAIL=false turns it off.
     """
-    if (Config.setting("ROLE_GUARDRAIL", "true") or "true").strip().lower() in ("false", "0", "no", "off"):
+    if not _guardrail_on():
         return None
     titles, fams, own_words = _profile_scope()
     if not titles and not fams:

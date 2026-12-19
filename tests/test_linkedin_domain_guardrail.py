@@ -104,3 +104,24 @@ def test_pending_leads_for_other_roles_are_not_emailed(monkeypatch):
     ]
     kept = linkedin_main.relevant_pending(pending)
     assert [r["email"] for r in kept] == ["devops@example.com", "sre@example.com"]
+
+
+def test_wellfound_applies_and_emails_only_for_your_roles(monkeypatch):
+    from personal.wellfound import main as wf_main
+    from personal.wellfound.config import WellfoundConfig
+
+    monkeypatch.setattr(Config, "YOUR_ROLE", "DevOps Engineer")
+    monkeypatch.setattr(Config, "TARGET_ROLE_KEYWORDS", ["devops", "sre", "kubernetes", "aws"])
+    monkeypatch.setattr(WellfoundConfig, "TITLE_KEYWORDS", ["devops", "sre", "platform engineer", "software engineer"])
+    monkeypatch.setattr(WellfoundConfig, "ANY_TECH_JOB", False)
+
+    assert wf_main.role_guardrail("Site Reliability Engineer")[0]
+    assert wf_main.role_guardrail("Software Engineer")[0]                    # a title you listed
+    assert wf_main.role_guardrail("Software Engineer - Infrastructure")[0]
+    assert not wf_main.role_guardrail("Software Engineer, Frontend")[0]      # listed, but another role family
+    assert not wf_main.role_guardrail("AWS Sales Executive")[0]
+
+    pending = [{"email": "a@example.com", "job_title": "DevOps Engineer"},
+               {"email": "b@example.com", "job_title": "Software Engineer (React)"},
+               {"email": "c@example.com"}]
+    assert [r["email"] for r in wf_main.relevant_pending_emails(pending)] == ["a@example.com"]

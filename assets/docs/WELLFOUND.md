@@ -59,6 +59,8 @@ Examples:
 2. **No excluded word:** your own exclusions, plus seniority words (senior/staff/lead/principal/head/director/manager/architect) when you target ≤3 years. "Junior"/"Associate" overrides seniority. Words that are part of **your own** titles are never excluded, so a Customer Success profile can target "Customer Success Manager".
 3. Minimum experience is ≤ `MAX_TARGET_EXPERIENCE`, and the job is remote if `WELLFOUND_LOCATION=remote`.
 
+**Role guardrail (shared with LinkedIn):** before applying, and again before any recruiter email is sent (saved backlog included), the job title must be your role or a similar one. Your roles are `YOUR_ROLE`, `TARGET_ROLE_KEYWORDS`, `WF_TITLE_KEYWORDS` and `SIMILAR_ROLES`; similar means the same or a related role family (DevOps ~ SRE ~ Platform ~ Cloud ~ MLOps, Backend ~ Full Stack…). A generic title you listed, such as "Software Engineer", still counts, but not when the rest of the title names another family: for a DevOps profile, "Software Engineer, Frontend" and "Software Engineer (React)" are skipped, while "Software Engineer - Infrastructure" stays. Sales / HR / content titles never count. A title naming no family ("Founding Engineer") is left to the checks above, and `WF_ANY_TECH_JOB=yes` keeps every tech title. `ROLE_GUARDRAIL=false` turns it off. See [Role guardrail](LINKEDIN.md#role-guardrail-only-your-roles-or-similar-ones).
+
 Every skipped job shows a reason that names the answer to change, e.g. `co-founder post (WF_COFOUNDER_JOBS=no)`. Change an answer and the next `--apply-only` run (or `WF_SCRAPE_MODE=false`) uses it on every job already saved, with no re-scrape. A full run applies to the jobs it just scraped.
 
 **Scraping is personalised too, not just applying.** With `--profile <name>`:

@@ -128,7 +128,7 @@ def is_job_relevant(job: dict) -> tuple[bool, str]:
     Returns (is_relevant, reason).
     """
     from personal.wellfound.role_filter import is_desired_job
-    return is_desired_job(
+    ok, why = is_desired_job(
         job,
         exclude=Config.EXCLUDE_TITLE_KEYWORDS,
         max_experience=Config.MAX_TARGET_EXPERIENCE,
@@ -136,6 +136,47 @@ def is_job_relevant(job: dict) -> tuple[bool, str]:
         allow=Config.allow(),
         **_role_rules(),
     )
+    if ok:
+        ok_role, why_role = role_guardrail(job.get("title") or "")
+        if not ok_role:
+            return False, why_role
+    return ok, why
+
+
+def role_guardrail(title: str) -> tuple[bool, str]:
+    """
+    The role guardrail (shared with LinkedIn): the title must be your role or a similar one: "Software Engineer,
+    Frontend" or "AWS Sales Executive" isn't, for a DevOps profile. WF_ANY_TECH_JOB=yes means any tech title is yours:
+    then only non-tech titles (sales, HR, hardware… as is_tech_title judges them) stay out.
+    """
+    from engine.ai.relevance_filter import role_title_check
+    ok, why = role_title_check(title, extra_titles=desired_title_keywords())
+    if ok or not Config.ANY_TECH_JOB:
+        return ok, why
+    from personal.wellfound.role_filter import is_tech_title
+    return (True, "a tech job (WF_ANY_TECH_JOB=yes)") if is_tech_title(title, Config.TECH_EXCEPT or None) else (ok, why)
+
+
+def relevant_pending_emails(pending: list[dict]) -> list[dict]:
+    """Recruiter emails waiting to be sent, checked again right before sending: only those for a job title that is
+    your role or a similar one (a backlog saved under older rules or another profile's roles is never emailed)."""
+    kept: list[dict] = []
+    skipped: list[tuple[str, str, str]] = []
+    for rec in pending:
+        title = (rec.get("job_title") or "").strip()
+        ok, why = role_guardrail(title) if title else (False, "no job title saved to check")
+        if ok:
+            kept.append(rec)
+        else:
+            skipped.append((rec.get("email", "?"), title or "?", why))
+    if skipped:
+        log.info(f"[Pipeline] 🛡️  Role guardrail: {len(kept)}/{len(pending)} recruiter email(s) are for your roles "
+                 f"({len(skipped)} skipped)")
+        for email, title, why in skipped[:5]:
+            log.info(f"[Pipeline]     ⏭️  Skipped {email} ({title[:60]}): {why}")
+        if len(skipped) > 5:
+            log.info(f"[Pipeline]     … and {len(skipped) - 5} more")
+    return kept
 
 
 def apply_queue(candidates: list[dict], limit: int, sort: str = "latest") -> list[dict]:
@@ -653,7 +694,7 @@ def run_pipeline(args=None):
 
     # ── STEP 5: DNS Verify Emails ─────────────────────────────────
     print_step(5, "VERIFY RECIPIENT EMAILS (DNS & MX RECORDS)")
-    pending_emails = db.get_pending_emails(Config.EMAIL_COOLDOWN_DAYS)
+    pending_emails = relevant_pending_emails(db.get_pending_emails(Config.EMAIL_COOLDOWN_DAYS))
 
     # Never email an address already emailed by ANY platform/profile (checks every relevant DB)
     if pending_emails:
