@@ -122,7 +122,7 @@ def test_pipeline_scrapes_with_the_profile_filter_and_tags_saves(monkeypatch, al
     seen, saved = {}, []
     listings = [job("1", "DevOps Engineer"), job("2", "Account Executive"), job("3", "Senior DevOps Engineer")]
 
-    def fake_scrape(page, role_slugs, location_slug, keep=None, stats=None):
+    def fake_scrape(page, role_slugs, location_slug, keep=None, stats=None, **_latest_only):
         seen["keep"], seen["slugs"] = keep, role_slugs
         stats.update(listings=len(listings), skipped=js.Counter())
         return [j for j in listings if keep is None or keep(j)[0]]

@@ -140,7 +140,43 @@ def is_job_relevant(job: dict) -> tuple[bool, str]:
         ok_role, why_role = role_guardrail(job.get("title") or "")
         if not ok_role:
             return False, why_role
+        too_old = job_too_old(job)
+        if too_old:
+            return False, too_old
     return ok, why
+
+
+def job_too_old(job: dict) -> str:
+    """Why a job is too old to apply to (posted more than WF_MAX_JOB_AGE_DAYS ago), or ''. A job without a posting
+    date is at least as old as when it was saved (it can't be newer than that); with neither it isn't too old."""
+    from datetime import UTC, datetime
+
+    from engine.core.recency import aware
+    from personal.wellfound.recency import posted_at
+    if not Config.MAX_JOB_AGE_DAYS:
+        return ""
+    when, how = posted_at(job), "posted"
+    if when is None and isinstance(job.get("scraped_at"), datetime):
+        when, how = aware(job["scraped_at"]), "saved"
+    if when is None:
+        return ""
+    days = (datetime.now(UTC) - when).total_seconds() / 86400
+    return f"{how} {days:.0f} days ago (WF_MAX_JOB_AGE_DAYS={Config.MAX_JOB_AGE_DAYS})" \
+        if days > Config.MAX_JOB_AGE_DAYS else ""
+
+
+def known_jobs(db, rescrape: bool = False) -> dict:
+    """{job_id: posted_at} of the jobs this profile already saved: the scraper skips them (latest only).
+    --rescrape reads every page again."""
+    if rescrape:
+        log.info("[WF Scraper] 🔁 --rescrape: reading every page again, saved jobs included")
+        return {}
+    try:
+        return {d["job_id"]: d.get("posted_at")
+                for d in db.jobs.find({"scraped_for": Config.PROFILE_NAME}, {"_id": 0, "job_id": 1, "posted_at": 1})
+                if d.get("job_id")}
+    except Exception:
+        return {}
 
 
 def role_guardrail(title: str) -> tuple[bool, str]:
@@ -479,6 +515,8 @@ def run_pipeline(args=None):
                 location_slug=Config.LOCATION_SLUG,
                 keep=None if all_roles else is_role_for_profile,
                 stats=scrape_stats,
+                max_age_days=Config.MAX_JOB_AGE_DAYS,
+                known=known_jobs(db, rescrape=getattr(args, "rescrape", None) is not None),
             )
         finally:
             browser.close()

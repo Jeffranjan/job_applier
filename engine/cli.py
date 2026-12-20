@@ -244,7 +244,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                              "'assisted' = you paste prompts into ChatGPT/Claude/Gemini in your browser (no API key).")
     parser.add_argument("--rescrape", nargs="?", type=int, const=0, default=None, metavar="N",
                         help="LinkedIn: search every query again (even ones finished recently), reading only the "
-                             "top N newest posts of each (default LINKEDIN_RESCRAPE_MAX_POSTS=10)")
+                             "top N newest posts of each (default LINKEDIN_RESCRAPE_MAX_POSTS=10). "
+                             "Wellfound: read every role page again, jobs already saved included")
     parser.add_argument("--assisted-site", choices=["chatgpt", "claude", "gemini"], default=None,
                         help="Assisted mode: which chat website to open (default ASSISTED_SITE or chatgpt)")
     parser.add_argument("--assisted-batch", choices=["export", "import"], default=None,
