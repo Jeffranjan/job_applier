@@ -105,6 +105,11 @@ def _get_compiled_keywords() -> list[tuple[str, re.Pattern, str]]:
     return compiled
 
 
+# "up to 4 years", "max 3 yrs", "less than 2 years": a ceiling, not a requirement
+UP_TO_YEARS_REGEX = re.compile(r"\b(?:up\s*to|upto|max(?:imum)?\.?|less\s+than|under|below|within)\s+(?:of\s+)?"
+                               r"(\d+(?:\.\d+)?)\s*\+?\s*(?:years?|yrs?)", re.IGNORECASE)
+
+
 def extract_required_experience(text: str) -> dict:
     """
     Extracts min and max years of experience mentioned in post text.
@@ -112,7 +117,8 @@ def extract_required_experience(text: str) -> dict:
     Returns: {"min_years": float or None, "max_years": float or None, "is_fresher": bool}
     """
     found_mins = []
-    found_maxs = []
+    found_maxs = [float(x) for x in UP_TO_YEARS_REGEX.findall(text or "") if 0 <= float(x) <= 20]
+    text = UP_TO_YEARS_REGEX.sub(" ", text or "")            # a ceiling is never read as a minimum
 
     for pattern in EXPERIENCE_PATTERNS:
         matches = pattern.findall(text)
@@ -153,6 +159,165 @@ def extract_required_experience(text: str) -> dict:
     }
 
 
+# ── Role guardrail: only your roles, or similar ones ─────────────
+# A post's role title is "similar" to yours when it falls in a family your role belongs to, or a related one.
+# Role words name the job ("sre", "backend"); tech words only hint at it ("python" → backend, "aws" → devops/cloud).
+_ROLE_FAMILIES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    "devops": (("devops", "dev ops", "devsecops", "sre", "site reliability", "reliability", "platform", "infrastructure",
+                "infra", "cloud", "systems", "system", "linux", "build", "release", "mlops", "observability",
+                "kubernetes", "k8s", "devops cloud"),
+               ("aws", "azure", "gcp", "docker", "terraform", "ansible", "jenkins", "ci cd", "openshift", "eks", "aks",
+                "gke", "helm")),
+    "backend": (("backend", "back end", "server side", "api"),
+                ("python", "java", "golang", "go", "node", "nodejs", "node js", "django", "flask", "fastapi", "spring",
+                 "ruby", "rails", "php", "laravel", "dotnet", "net", "c#", "rust", "scala")),
+    "frontend": (("frontend", "front end", "ui", "web"),
+                 ("react", "reactjs", "angular", "vue", "javascript", "typescript", "nextjs", "next js")),
+    "fullstack": (("full stack", "fullstack", "mern", "mean"), ()),
+    "mobile": (("mobile", "android", "ios", "flutter", "react native"), ("kotlin", "swift", "dart")),
+    "data": (("data engineer", "data engineering", "etl", "big data", "analytics engineer", "data platform",
+              "data pipeline"), ("spark", "airflow", "snowflake", "databricks", "hadoop", "kafka")),
+    "ml": (("ml", "machine learning", "ai", "genai", "gen ai", "llm", "data scientist", "data science", "deep learning",
+            "nlp", "computer vision", "applied scientist", "mlops"), ("pytorch", "tensorflow")),
+    "qa": (("qa", "quality", "test", "testing", "tester", "sdet", "automation test"), ("selenium", "cypress")),
+    "security": (("security", "cybersecurity", "cyber security", "appsec", "devsecops", "soc", "penetration",
+                  "pentest", "infosec"), ()),
+    "support": (("support", "customer success", "helpdesk", "help desk", "service desk", "customer service",
+                 "customer operations"), ("zendesk", "freshdesk")),
+    "analyst": (("business analyst", "data analyst", "bi", "business intelligence", "reporting analyst",
+                 "product analyst"), ("power bi", "tableau")),
+}
+_RELATED_FAMILIES = {"fullstack": {"backend", "frontend"}, "backend": {"fullstack"}, "frontend": {"fullstack"},
+                     "data": {"ml", "analyst"}, "ml": {"data"}, "analyst": {"data"}}
+_GENERIC_SOFTWARE = ("software engineer", "software developer", "sde", "programmer", "software development engineer")
+# Non-tech job functions: a title with one of these is off-target even if it names a tech word ("AWS Sales Executive"),
+# unless your own role has it.
+_FUNCTION_WORDS = ("sales", "marketing", "marketer", "hr", "human resources", "recruiter", "recruitment", "talent",
+                   "business development", "bdm", "bde", "account executive", "account manager", "accountant",
+                   "finance", "legal", "content", "copywriter", "writer", "seo", "social media", "graphic",
+                   "telecaller", "telesales", "receptionist", "customer care")
+_ROLE_NOUN = (r"(?:engineers?|developers?|devs?|architects?|administrators?|admins?|analysts?|scientists?|designers?|"
+              r"managers?|executives?|specialists?|representatives?|associates?|consultants?|coordinators?|interns?|"
+              r"recruiters?|marketers?|writers?|accountants?|officers?|technicians?|testers?|sdets?|sres?|leads?|"
+              r"programmers?|sdes?)")
+_TITLE_RE = re.compile(r"((?:[a-z0-9+#][a-z0-9+#./\-&]*\s+){0,3}" + _ROLE_NOUN + r")(?![a-z])", re.IGNORECASE)
+_HIRING_ROLE_RE = re.compile(
+    r"\b(?:we(?:'re| are)\s+hiring|hiring\s+for|hiring|looking\s+for|seeking|"
+    r"open\s+role\s*:?|role\s*:|position\s*:|opening(?:s)?\s+for)"
+    r"[\s:\-]+(?:a\s+|an\s+|for\s+|the\s+)?"
+    r"(?:remote\s+|hybrid\s+|onsite\s+|junior\s+|jr\.?\s+|mid[\-\s]level\s+|senior\s+|sr\.?\s+|lead\s+)?"
+    r"([a-z0-9][a-z0-9\s/\-\.&+#]{2,48}?)"
+    r"(?=\s*(?:[\(\n\.,;!\|]|with\s+\d|(?-i:in\s+[A-Z])|\bat\b|\bto\b|\bwho\b|\bfor\b|$))",
+    re.IGNORECASE,
+)
+
+
+def _words(text: str) -> str:
+    return " " + re.sub(r"[^a-z0-9+#]+", " ", (text or "").lower()).strip() + " "
+
+
+def _has(text_words: str, phrases) -> bool:
+    return any(f" {p} " in text_words for p in phrases)
+
+
+def _families(text: str, with_tech: bool = True, first_only: bool = False) -> set[str]:
+    """The role families a text names. first_only: just the first (your "devsecops" keyword is DevOps, not also
+    Security; your "mlops" is DevOps, not also ML), so your own list doesn't widen what counts as similar."""
+    w = _words(text)
+    fams = [fam for fam, (roles, techs) in _ROLE_FAMILIES.items()
+            if _has(w, roles) or (with_tech and _has(w, techs))]
+    return set(fams[:1] if first_only else fams)
+
+
+def _role_titles(text: str) -> list[str]:
+    """Every job title in the text ("DevOps Engineer", "Site Reliability Engineer", "SRE"), clause by clause."""
+    out: list[str] = []
+    for clause in re.split(r"[\n,;:()|!?]+|\.\s", text or ""):
+        out += [m.group(1).strip() for m in _TITLE_RE.finditer(clause)]
+    return out
+
+
+def _profile_scope() -> tuple[list[str], set[str], set[str]]:
+    """(your title phrases, your role families incl. related ones, your own title words)."""
+    phrases = [p.lower() for p in Config.role_phrases()]
+    extra = [s.strip().lower() for s in (Config.setting("SIMILAR_ROLES", "") or "").split(",") if s.strip()]
+    keywords = [k.lower() for k in Config.TARGET_ROLE_KEYWORDS if k and k.strip()]
+    fams = set().union(*(_families(p, first_only=True) for p in phrases),
+                       *(_families(e) for e in extra),
+                       *(_families(k, with_tech=False, first_only=True) for k in keywords))
+    fams |= set().union(*(_RELATED_FAMILIES.get(f, set()) for f in list(fams)))
+    titles = phrases + extra + [k for k in keywords if " " in k or _families(k, with_tech=False)]
+    return titles, fams, Config.own_title_words() | {w for e in extra for w in e.split()}
+
+
+def _title_fits(title: str, titles: list[str], fams: set[str], own_words: set[str], unknown_ok: bool = False) -> bool:
+    w = _words(title)
+    funcs = [f for f in _FUNCTION_WORDS if f" {f} " in w and not set(f.split()) <= own_words]
+    if funcs:
+        return False                                      # a sales / HR / content… title, whatever tech it names
+    tf = _families(title)
+    listed = [t for t in titles if t and _has(w, [re.sub(r"[^a-z0-9+#]+", " ", t).strip()])]
+    if listed:                                            # your own title, or one you listed…
+        generic = all(_has(_words(t), _GENERIC_SOFTWARE) for t in listed)
+        return not (generic and tf and not tf & fams)     # …but "Software Engineer, Frontend" isn't DevOps
+    if tf & fams:
+        return True                                       # the same or a related role family
+    if tf:
+        return False                                      # a role family that isn't yours
+    if _has(w, _GENERIC_SOFTWARE):
+        return bool(fams & {"backend", "frontend", "fullstack", "mobile"}) or unknown_ok
+    return unknown_ok                                     # no family named ("Founding Engineer"): your call
+
+
+def _guardrail_on() -> bool:
+    return (Config.setting("ROLE_GUARDRAIL", "true") or "true").strip().lower() not in ("false", "0", "no", "off")
+
+
+def role_title_check(title: str, extra_titles: list[str] | None = None, unknown_ok: bool = True) -> tuple[bool, str]:
+    """
+    Is this job title one of your roles or a similar one? For boards with a real job title (Wellfound).
+    Your roles: YOUR_ROLE, TARGET_ROLE_KEYWORDS, SIMILAR_ROLES and extra_titles (e.g. WF_TITLE_KEYWORDS); similar:
+    the same or a related role family. A title naming no family ("Founding Engineer") passes when unknown_ok.
+    """
+    if not _guardrail_on():
+        return True, "role guardrail off (ROLE_GUARDRAIL=false)"
+    titles, fams, own_words = _profile_scope()
+    titles = titles + [t.strip().lower() for t in extra_titles or [] if t and t.strip()]
+    if not titles and not fams:
+        return True, "no roles in your profile to compare with"
+    if _title_fits(title or "", titles, fams, own_words, unknown_ok=unknown_ok):
+        return True, "your role or a similar one"
+    return False, "not your role or a similar one (SIMILAR_ROLES adds roles, ROLE_GUARDRAIL=false turns this off)"
+
+
+def _is_off_domain_role_title(post_text: str) -> str | None:
+    """
+    The role title a post hires for when it is outside your roles and similar ones, else None.
+    Your roles: YOUR_ROLE's titles and TARGET_ROLE_KEYWORDS; similar: the same role family (DevOps ~ SRE ~ Platform ~
+    Cloud ~ Infrastructure, Backend ~ Full Stack…) and SIMILAR_ROLES (comma-separated, profile.env).
+    A post that names no role title, or names one that fits anywhere in it (a post hiring for several roles), passes.
+    ROLE_GUARDRAIL=false turns it off.
+    """
+    if not _guardrail_on():
+        return None
+    titles, fams, own_words = _profile_scope()
+    if not titles and not fams:
+        return None
+    hiring = []
+    for m in _HIRING_ROLE_RE.finditer(post_text or ""):
+        t = _TITLE_RE.search(m.group(1))                  # the title only, up to its role word
+        if t:
+            title = t.group(1).strip()
+            if _has(_words(title), _GENERIC_SOFTWARE):
+                title = m.group(1).strip()                # "Software Engineer - Infrastructure": the rest says which
+            hiring.append(title)
+    if not hiring:
+        return None                                       # no role title named: the keyword check decides
+    if any(_title_fits(t, titles, fams, own_words) for t in hiring + _role_titles(post_text)):
+        return None
+    return hiring[0]
+
+
 def is_job_relevant(post_text: str) -> tuple[bool, str]:
     """
     Checks if post matches:
@@ -184,6 +349,11 @@ def is_job_relevant(post_text: str) -> tuple[bool, str]:
 
     if Config.KUBERNETES_MODE and not K8S_ROLE_REGEX.search(normalized_text):
         return False, "Mentions Kubernetes but not for a DevOps/SRE/Platform/Cloud/K8s role"
+
+    # ── 1b. Strict Profile Domain / Role-Title Guardrail ──────
+    off_domain = _is_off_domain_role_title(post_text)
+    if off_domain:
+        return False, f"Off-domain role title ('{off_domain}') not in active profile roles"
 
     # ── 2. Check Leadership / Excluded Title Mismatch ──────────
     if Config.MAX_TARGET_EXPERIENCE <= 4:

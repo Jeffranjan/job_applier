@@ -6,7 +6,7 @@ ALL the profile's answers are applied to. Offline (fake page).
 
 import os
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -53,6 +53,25 @@ def test_location_search_puts_the_role_before_the_location(fake_site):
     results = js.scrape_wellfound_jobs(fake_site.page, ["devops-engineer"], location_slug="India")
     assert [j["job_id"] for j in results] == ["1"]
     assert fake_site.visited == [india, f"{india}?page=2"]
+
+
+def test_location_scrape_saves_fresh_and_reposted_jobs_page_by_page(fake_site):
+    india = "https://wellfound.com/role/l/devops-engineer/india"
+    now = datetime.now(UTC)
+    old, saved, reposted, fresh = (job(jid, "DevOps Engineer") for jid in ("old", "saved", "reposted", "fresh"))
+    old["posted_at"] = now - timedelta(days=8)
+    saved["posted_at"] = now - timedelta(days=2)
+    reposted["posted_at"] = fresh["posted_at"] = now
+    fake_site.pages = {india: [old, saved, reposted, fresh]}
+    on_page = Mock()
+
+    results = js.scrape_wellfound_jobs(
+        fake_site.page, ["devops-engineer"], location_slug="india", on_page=on_page, max_age_days=7,
+        known={"saved": saved["posted_at"], "reposted": saved["posted_at"]},
+    )
+
+    assert [j["job_id"] for j in results] == ["reposted", "fresh"]
+    on_page.assert_called_once_with(results)
 
 
 def test_http_404_is_reported_without_waiting_for_listings(fake_site, monkeypatch, caplog):
@@ -161,7 +180,7 @@ def test_pipeline_scrapes_with_the_profile_filter_and_tags_saves(monkeypatch, al
     seen, saved = {}, []
     listings = [job("1", "DevOps Engineer"), job("2", "Account Executive"), job("3", "Senior DevOps Engineer")]
 
-    def fake_scrape(page, role_slugs, location_slug, keep=None, stats=None, on_page=None):
+    def fake_scrape(page, role_slugs, location_slug, keep=None, stats=None, on_page=None, **_latest_only):
         seen["keep"], seen["slugs"] = keep, role_slugs
         stats.update(listings=len(listings), skipped=js.Counter())
         kept = [j for j in listings if keep is None or keep(j)[0]]

@@ -45,6 +45,9 @@ Job hunting turns into a second full-time job: the same searches every morning, 
 | 🇮🇳 | **Naukri** | Native 1-click apply that answers screening questions from your profile → recruiter email | `job-applier --naukri` | [Naukri](assets/docs/NAUKRI.md) |
 | 🌍 | **Remote Radar** | Worldwide remote and contract jobs from 8 public job boards → CSV of apply links + emails | `job-applier --remote-radar` | [Remote Radar](assets/docs/REMOTE_RADAR.md) |
 | 🏢 | **Company Intel** | Researches companies (YC, Wellfound, job boards): founders, public emails, funding, open jobs → outreach you approve | `job-applier --company-intel` | [Company Intel](assets/docs/COMPANY_INTEL.md) |
+| 🐦 | **X Radar** | Hiring posts, founders and startups from X search (separate account) → AI analysis, scores, email drafts, replies you approve, daily digest | `python main.py --x-radar` | [X Radar](assets/docs/X.md) |
+| 🔭 | **Tech Trends** | What tech talked about in the last 2 weeks (skills, AI, startups, funding, economy) from public sources → report, companies for Company Intel, extra X and LinkedIn searches | `python main.py --tech-trends` | [Tech Trends](assets/docs/TECH_TRENDS.md) |
+| 📊 | **X Trends** | What goes viral on X (separate account): which kinds of post, formats, topics and terms people engage with most, and whether they share, save or discuss them | `python main.py --x-trends` | [X Trends](assets/docs/X.md#x-trends-what-goes-viral---x-trends) |
 
 ```mermaid
 flowchart LR
@@ -123,6 +126,7 @@ For LinkedIn, Wellfound and Naukri, save each login once (a browser window opens
 | Research companies and their founders | `job-applier --company-intel --profile myname --source all` |
 | Draft → review → send founder outreach | `--company-intel --outreach`, then `--outreach --review`, then `--outreach --send` |
 | Get the apply links (job boards, forms) from LinkedIn posts, checked | `job-applier --profile myname --apply-links` |
+| Find the email a person shows on their LinkedIn profile | `job-applier --profile myname --find-email https://www.linkedin.com/in/jane-doe` |
 | Put emails in Gmail Drafts to edit, then send them | add `--gmail-drafts` to any run, then `job-applier --profile myname --send-drafts` |
 | Use my ChatGPT / Claude / Gemini instead of an API key | `job-applier --profile myname --ai assisted --dry-run` |
 | See what's queued, applied and sent | add `--status` to any platform |
@@ -139,7 +143,7 @@ For LinkedIn, Wellfound and Naukri, save each login once (a browser window opens
 | 🚀 [Getting started](assets/docs/GETTING_STARTED.md) | ⚡ [Usage & cheat sheet](assets/docs/USAGE.md) | 🐳 [Docker & CI/CD](assets/docs/DOCKER_AND_CI.md) |
 | 👤 [Profiles](assets/docs/PROFILES.md) | 💼 [LinkedIn](assets/docs/LINKEDIN.md) · 🌱 [Wellfound](assets/docs/WELLFOUND.md) | 🧩 [Architecture](assets/docs/ARCHITECTURE.md) |
 | 🤖 [AI providers](assets/docs/AI_PROVIDERS.md) | 🇮🇳 [Naukri](assets/docs/NAUKRI.md) · 🌍 [Remote Radar](assets/docs/REMOTE_RADAR.md) | 🔒 [Security & privacy](assets/docs/SECURITY_AND_PRIVACY.md) |
-| | 🏢 [Company Intel](assets/docs/COMPANY_INTEL.md) | 🆕 [What's new](assets/docs/CHANGELOG.md) |
+| | 🏢 [Company Intel](assets/docs/COMPANY_INTEL.md) · 🐦 [X Radar](assets/docs/X.md) · 🔭 [Tech Trends](assets/docs/TECH_TRENDS.md) | 🆕 [What's new](assets/docs/CHANGELOG.md) |
 
 ---
 

@@ -156,6 +156,11 @@ def run_pipeline(args=None):
     if getattr(args, "no_email", False):
         Config.SEND_EMAILS = False
     run_limit = getattr(args, "limit", None)  # per-run cap; the 24h quota still applies
+    from personal.naukri.locations import job_in, parse_locations
+    run_places = parse_locations(getattr(args, "location", None))   # --location: this run's places only
+    if run_places:
+        Config.LOCATIONS = run_places
+        log.info(f"[Naukri] 📍 This run: jobs in {', '.join(run_places)} only (--location; NAUKRI_LOCATIONS not used)")
     if getattr(args, "headed", False):
         Config.HEADLESS = False
 
@@ -206,6 +211,7 @@ def run_pipeline(args=None):
     scraped_jobs: list[dict] = []
     relevant: list[dict] = []
     applied_count = external_count = emails_sent_count = 0
+    external_jobs: list[dict] = []             # "Apply on company site" jobs: listed at the end to apply yourself
 
     if not email_only:
         # ── STEP 1: Job Discovery ────────────────────────────────
@@ -254,6 +260,10 @@ def run_pipeline(args=None):
                 relevant.append(j)
             else:
                 skipped += 1
+        if run_places:
+            before = len(relevant)
+            relevant = [j for j in relevant if job_in(j, run_places)]
+            log.info(f"[Filter] 📍 {len(relevant)}/{before} of them are in {', '.join(run_places)} (--location)")
         relevant_ids = {j.get("job_id") for j in relevant}
         log.info(f"[Filter] 🎯 {len(relevant)} jobs match your profile ({skipped} skipped)")
 
@@ -314,6 +324,7 @@ def run_pipeline(args=None):
                             log.info(f"[Apply] ✅ Applied: {msg}")
                         elif status == "external_ats":
                             external_count += 1
+                            external_jobs.append({**job, "company_site_url": result.get("company_site_url", "")})
                             log.info(f"[Apply] 🔗 External ATS → {msg[:80]}")
                         elif status in ("limit_reached", "limit_exceeded"):
                             log.info(f"\n[Apply] 🛑 Naukri daily apply limit reached: {msg}")
@@ -441,7 +452,53 @@ def run_pipeline(args=None):
     log.info(f"  Emails Sent         : {emails_sent_count}")
     log.info(f"  Time Elapsed        : {elapsed}")
     log.info("=" * 55)
+    show_external_jobs(external_jobs)
+    if external_jobs:
+        csv = export_external_jobs(db)
+        if csv:
+            log.info(f"  📄 Every company-site job saved so far (newest first): {csv}")
     db.close()
+
+
+def show_external_jobs(jobs: list[dict]) -> None:
+    """The jobs Naukri can't apply to for you ("Apply on company site"), with the links to apply yourself."""
+    if not jobs:
+        return
+    log.info(f"\n  🔗 APPLY ON THE COMPANY SITE YOURSELF ({len(jobs)})")
+    log.info("  " + "-" * 53)
+    for i, j in enumerate(jobs, 1):
+        when = ago(j)
+        place = f" · {j['location']}" if j.get("location") else ""
+        log.info(f"  {i:>2}. {j.get('title', '')} @ {j.get('company', '')}{place}{f' · {when}' if when else ''}")
+        if j.get("company_site_url"):
+            log.info(f"      Company site : {j['company_site_url']}")
+        log.info(f"      Naukri page  : {j.get('apply_url', '')}")
+    log.info("  " + "-" * 53)
+
+
+def export_external_jobs(db) -> str:
+    """exports/naukri_external_apply[_profile].csv: every company-site job saved (newest first), to work through."""
+    try:
+        from pathlib import Path
+
+        from engine.core.paths import data_path
+        from engine.radar.digest import write_csv
+        docs = list(db.applied.find({"status": "external_ats"}, {"_id": 0}).sort("applied_at", -1))
+        jobs = {j.get("job_id"): j for j in db.jobs.find({"job_id": {"$in": [d.get("job_id") for d in docs]}},
+                                                          {"_id": 0, "job_id": 1, "location": 1, "posted_date": 1})}
+        rows = [{"found_at": d["applied_at"].strftime("%Y-%m-%d %H:%M") if d.get("applied_at") else "",
+                 "title": d.get("title", ""), "company": d.get("company", ""),
+                 "location": jobs.get(d.get("job_id"), {}).get("location", ""),
+                 "posted": jobs.get(d.get("job_id"), {}).get("posted_date", ""),
+                 "company_site_url": d.get("company_site_url", ""), "naukri_url": d.get("apply_url", "")}
+                for d in docs]
+        p = Config.PROFILE_NAME
+        name = "naukri_external_apply" + ("" if not p or p == "default" else f"_{p}") + ".csv"
+        return str(write_csv(Path(data_path("exports")) / name, rows,
+                             ("found_at", "title", "company", "location", "posted", "company_site_url", "naukri_url")))
+    except Exception as e:
+        log.warning(f"[Naukri] ⚠️  Could not write the company-site jobs CSV: {type(e).__name__}")
+        return ""
 
 
 def parse_args(argv=None) -> argparse.Namespace:
@@ -458,6 +515,9 @@ def parse_args(argv=None) -> argparse.Namespace:
     parser.add_argument("--kubernetes", "--k8s", dest="kubernetes", action="store_true",
                         help="Kubernetes roles only (K8s search keywords + K8s relevance filter)")
     parser.add_argument("--status", "--stats", action="store_true", help="Show Naukri DB stats and exit")
+    parser.add_argument("--location", type=str, default=None,
+                        help="Only jobs in these places this run, e.g. Pune or \"Bangalore, remote\" "
+                             "(replaces NAUKRI_LOCATIONS; also limits --apply-only to saved jobs there)")
     return parser.parse_args(argv)
 
 

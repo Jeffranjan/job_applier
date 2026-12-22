@@ -157,6 +157,34 @@ _CHATBOT = (
 )
 
 
+def _company_site_url(page: Page) -> str:
+    """The company's own apply page behind "Apply on company site": the button's link, or the tab it opens (read and
+    closed straight away; nothing is filled in there). '' when it can't be read: the Naukri job page still leads there."""
+    el = page.query_selector(_EXTERNAL_APPLY)
+    if not el:
+        return ""
+    href = (el.get_attribute("href") or "").strip()
+    if href.startswith("http") and "naukri.com" not in href:
+        return href[:500]
+    before = page.url
+    try:
+        with page.context.expect_page(timeout=8000) as info:
+            el.click(timeout=3000)
+        tab = info.value
+        try:
+            tab.wait_for_load_state("domcontentloaded", timeout=10000)
+        except Exception:
+            pass
+        url = tab.url or ""
+        tab.close()
+        return url[:500] if url.startswith("http") and url != "about:blank" else ""
+    except Exception:
+        url = page.url or ""                        # it opened in this tab instead of a new one
+        if url != before and url.startswith("http") and "naukri.com" not in url:
+            return url[:500]
+        return ""
+
+
 def _done(result: dict, status: str, message: str) -> dict:
     result["status"] = status
     result["message"] = message
@@ -397,6 +425,7 @@ def auto_apply_to_job(page: Page, job: dict, candidate: dict, **_ignored) -> dic
             return _done(result, "closed", "Job has expired / no longer active")
         if page.query_selector(_EXTERNAL_APPLY):
             result["is_external"] = True
+            result["company_site_url"] = _company_site_url(page)
             return _done(result, "external_ats", "External ATS (Company site apply)")
 
         apply_btn = _find_apply_button(page)

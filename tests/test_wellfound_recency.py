@@ -132,6 +132,7 @@ def test_apply_only_run_applies_newest_first(monkeypatch, sort, expected):
     import personal.wellfound.main as wm
     from personal.wellfound.config import WellfoundConfig as C
 
+    monkeypatch.setattr(C, "MAX_JOB_AGE_DAYS", 0)       # fixed dates: the order is tested here, not the age limit
     backlog = [job("a", posted_at=datetime(2026, 11, 1)),
                job("b", "Platform Engineer", scraped_at=datetime(2026, 12, 1)),      # saved before dates were read
                job("c", "Site Reliability Engineer", posted_at=datetime(2026, 12, 9)),

@@ -26,6 +26,7 @@ RESUME_PATH=assets/resume.pdf
 # ── What to target (per platform) ─────────────────────────
 MAX_TARGET_EXPERIENCE=3
 TARGET_ROLE_KEYWORDS=devops,sre,kubernetes,terraform,aws,platform engineer    # LinkedIn/Naukri relevance
+SIMILAR_ROLES=backend,python developer      # role guardrail: other roles you'd take (optional; ROLE_GUARDRAIL=false = off)
 EXCLUDE_TITLE_KEYWORDS=director,vp,principal,head of,chief
 LINKEDIN_SEARCH_QUERIES="#devops #hiring,hiring \"DevOps Engineer\" email"
 WELLFOUND_ROLE_SLUGS=devops-engineer,site-reliability-engineer,platform-engineer

@@ -27,6 +27,13 @@ Applying goes newest first: the jobs posted most recently are applied to before 
 - The log shows each job's age: `[Apply] [1/20] DevOps Engineer @ Acme · posted 2 days ago`. After scraping it says how many listings had a date; if none did, it warns that Wellfound changed its page data.
 - `WF_SORT=relevance` switches back to the old order: the order jobs were saved in, oldest first.
 
+**Only the latest jobs are scraped (`WF_MAX_JOB_AGE_DAYS`, default 7).** Runs are shorter and see only fresh jobs:
+- **Old listings:** a listing posted more than `WF_MAX_JOB_AGE_DAYS` days ago is dropped while scraping. Saved jobs that old aren't applied to either (`posted 10 days ago (WF_MAX_JOB_AGE_DAYS=7)`). A listing without a date is kept while scraping. A saved job without a date counts from when it was saved, so the backlog and `--apply-only` runs skip jobs saved more than `WF_MAX_JOB_AGE_DAYS` days ago (`saved 12 days ago (…)`).
+- **Already saved:** jobs your profile saved on earlier runs are skipped. A job Wellfound re-posts with a newer date counts as new again.
+- **Stopping early:** role pages can't be sorted by date, so the scraper stops a role's feed at a page with nothing new and recent. A page of old jobs stops it at once; a page of already-saved jobs gets one more page first. The log ends with what was skipped: `🆕 Latest only: 31 listings older than 7 days and 12 already saved were skipped; 9 feeds stopped early`.
+- **Empty remote feed:** with a worldwide location, the extra remote page (`/role/l/<role>/remote`) is dropped for the rest of the run once it has come back empty twice. The worldwide feed already lists remote jobs.
+- `WF_MAX_JOB_AGE_DAYS=0` allows any age. `--wellfound --rescrape` includes previously saved listings in the scrape. The age cutoff still applies.
+
 ## Only your roles are scraped and applied to
 Nothing about any field is built in. Each profile answers a few questions in its `profile.env`; unanswered ones use the defaults below.
 
@@ -58,6 +65,8 @@ Examples:
 1. **Kind of post:** co-founder, equity-only/unpaid, volunteer, internship or contract, each allowed only if you answered yes. The kind comes from Wellfound's own job type (`cofounder`, `internship`, `contract`), the title ("Equity Only", "Volunteer", "Intern"), the pay (only an equity % and no salary = equity-only) and clear description phrases ("equity-only role", "unpaid internship", "no salary").
 2. **No excluded word:** your own exclusions, plus seniority words (senior/staff/lead/principal/head/director/manager/architect) when you target ≤3 years. "Junior"/"Associate" overrides seniority. Words that are part of **your own** titles are never excluded, so a Customer Success profile can target "Customer Success Manager".
 3. Minimum experience is ≤ `MAX_TARGET_EXPERIENCE`, and the job is remote if `WELLFOUND_LOCATION=remote`.
+
+**Role guardrail (shared with LinkedIn):** before applying, and again before any recruiter email is sent (saved backlog included), the job title must be your role or a similar one. Your roles are `YOUR_ROLE`, `TARGET_ROLE_KEYWORDS`, `WF_TITLE_KEYWORDS` and `SIMILAR_ROLES`; similar means the same or a related role family (DevOps ~ SRE ~ Platform ~ Cloud ~ MLOps, Backend ~ Full Stack…). A generic title you listed, such as "Software Engineer", still counts, but not when the rest of the title names another family: for a DevOps profile, "Software Engineer, Frontend" and "Software Engineer (React)" are skipped, while "Software Engineer - Infrastructure" stays. Sales / HR / content titles never count. A title naming no family ("Founding Engineer") is left to the checks above, and `WF_ANY_TECH_JOB=yes` keeps every tech title. `ROLE_GUARDRAIL=false` turns it off. See [Role guardrail](LINKEDIN.md#role-guardrail-only-your-roles-or-similar-ones).
 
 Every skipped job shows a reason that names the answer to change, e.g. `co-founder post (WF_COFOUNDER_JOBS=no)`. Change an answer and the next `--apply-only` run (or `WF_SCRAPE_MODE=false`) uses it on every job already saved, with no re-scrape. A full run applies to the jobs it just scraped.
 
@@ -113,6 +122,8 @@ Searchable dropdowns are opened and answered like any other dropdown. A location
 ```shell
 python main.py --wellfound --profile devops --scrape-only
 ```
+
+Location-specific searches use `/role/l/<role>/<location>`. Remote-only searches start from the role feed (`/role/r/<role>`) and filter for remote jobs before applying. If a scrape returns zero listings, the scraper logs the exact URL and reports HTTP errors.
 
 ## Direct Backlog Apply (Skip Scraping)
 ```shell

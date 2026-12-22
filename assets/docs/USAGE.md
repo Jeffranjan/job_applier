@@ -101,12 +101,13 @@ Good to know:
 | LinkedIn — force scraping even if `SCRAPE_MODE=false` | `python main.py --profile devops --scrape` |
 | LinkedIn — test SMTP login and exit | `python main.py --profile devops --test-smtp` |
 | LinkedIn — DB stats (queries searched, posts, pending, sent today) and exit | `python main.py --profile devops --status` |
-| LinkedIn — search every query again over the full date window (ignore "already searched" and "only new posts") | `python main.py --profile devops --rescrape` |
+| LinkedIn — search every query again, reading only the top 10 newest posts of each (`--rescrape 5` = top 5; default `LINKEDIN_RESCRAPE_MAX_POSTS`) | `python main.py --profile devops --rescrape` |
 | LinkedIn — show what each query searches, with its URL (no browser) | `python main.py --profile devops --preview-search` |
 | LinkedIn — which queries find posts that fit you and emails | `python main.py --profile devops --query-report` |
 | LinkedIn — remove repeat copies of saved posts (backup first) | `python main.py --profile devops --dedupe-posts` (`--dry-run` to count) |
 | LinkedIn — sharper search (opt-in) | `LINKEDIN_SMART_QUERY=true`, `LINKEDIN_SCRAPE_DAYS=1`; newest posts first is the default (`LINKEDIN_SORT=relevance` for LinkedIn's ranking) ([details](LINKEDIN.md#-sharper-search-opt-in)) |
 | LinkedIn — apply links (job boards, forms, careers pages) from saved posts, checked ➜ CSV | `python main.py --profile devops --apply-links` (`--open`, `--applied URL`) |
+| LinkedIn — the email a person shows on their profile, one profile at a time | `python main.py --profile devops --find-email https://www.linkedin.com/in/jane-doe` (`--find-email-file people.txt`) ([details](LINKEDIN.md#-a-persons-email-from-their-profile---find-email)) |
 | Any platform — save emails to Gmail Drafts instead of sending | add `--gmail-drafts` (or `EMAIL_DELIVERY=drafts`) |
 | See the drafts waiting in Gmail | `python main.py --profile devops --drafts` |
 | Send the waiting drafts as you edited them | `python main.py --profile devops --send-drafts` (`--limit 10`, `--dry-run`) |
@@ -129,11 +130,19 @@ Good to know:
 | **Remote Radar** — fetch worldwide remote/contract ➜ CSV ➜ cold email | `python main.py --remote-radar --profile devops` |
 | Remote Radar — preview | `python main.py --remote-radar --profile devops --dry-run` |
 | Remote Radar — Kubernetes only ☸️ | `python main.py --remote-radar --profile devops --k8s` |
+| **X Radar** — hiring posts + people from X search (separate X account) | `python main.py --x-radar --profile devops` |
+| X Radar — check the searches first (opens nothing) | `python main.py --x-radar --profile devops --preview-search` |
+| **Tech Trends** — what tech talked about in the last 2 weeks ➜ report + extra X / LinkedIn searches | `python main.py --tech-trends --profile devops` |
+| Tech Trends — the last run's trends (reads nothing) | `python main.py --tech-trends --profile devops --status` |
+| **X Trends** — what goes viral on X: kinds of post, formats, topics, terms (separate X account) | `python main.py --x-trends --profile devops` |
+| X Trends — about your own words | `python main.py --x-trends --profile devops --keywords "ai agents,rust"` |
 | Save LinkedIn login session | `python scripts/linkedin_login.py --profile devops` |
 | Save Wellfound login session | `python scripts/wellfound_login.py --profile devops` |
+| Save X login session (a separate X account, for [X Radar](X.md)) | `python scripts/x_login.py --profile devops` |
 | **Company Intel**: founders, socials, public emails, funding, open jobs of YC infra startups | `python main.py --company-intel --profile devops` |
 | Company Intel AI outreach: draft ➜ review ➜ send approved | `--company-intel --profile devops --outreach`, then `--outreach --review`, then `--outreach --send` |
 | Company Intel for specific companies | `python main.py --company-intel --domain posthog.com --domain supabase.com` |
+| Company Intel for the companies behind trending news (run Tech Trends first) | `python main.py --company-intel --profile devops --source trends` |
 | Save Naukri login session | `python scripts/naukri_login.py --profile devops` |
 
 
@@ -146,6 +155,7 @@ python scripts/wellfound_login.py                  # Wellfound, default profile
 python scripts/wellfound_login.py --profile devops # Wellfound, named profile
 python scripts/naukri_login.py                     # Naukri, default profile
 python scripts/naukri_login.py --profile devops    # Naukri, named profile
+python scripts/x_login.py --profile devops         # X (a separate X account), named profile; --check / --switch
 ```
 
 

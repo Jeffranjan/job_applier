@@ -6,7 +6,13 @@ back, and the template fallback (email_templates.py) when no provider answers or
 
 import re
 
-from engine.ai.email_templates import ai_guidance, fallback_email_body, fallback_subject
+from engine.ai.email_templates import (
+    ai_guidance,
+    ensure_experience_note,
+    experience_stretch_guidance,
+    fallback_email_body,
+    fallback_subject,
+)
 from engine.ai.guardrails import UNTRUSTED_NOTE, fence, neutralize, output_problems
 from engine.ai.router import generate_with_provider, model_name
 from engine.ai.spam_check import SPAM_WORDS, check_spam_score, clean_email_body, clean_subject
@@ -130,6 +136,9 @@ def _profile_prompt_context(post_text: str = "") -> dict[str, str]:
             "closing paragraph (e.g. \"I am an immediate joiner and can start right away.\"). "
             "If the subject stays under 80 characters, you may end it with \"| Immediate Joiner\".\n"
         )
+    exp_note = experience_stretch_guidance(post_text)
+    if exp_note:
+        vp += exp_note + "\n"
 
     track_line = ai_guidance(post_text)       # your own tone guide from profiles/<name>/email_templates.json
     projects = [part.strip() for part in re.split(r"[;\n]", Config.YOUR_PROJECTS or "") if part.strip()]
@@ -225,6 +234,7 @@ def generate_email_body(post_text: str, company: str = "", source: str = "Linked
     else:
         log.info(f"[{used_provider.upper()}] Email is spam-clean (score: 0)")
 
+    body = ensure_experience_note(body, post_text)
     log.info(f"[{used_provider.upper()}] Email generated ({len(body.split())} words) via {provider_label}")
     return body
 
@@ -339,5 +349,6 @@ def generate_email_content(
             log.info(f"[{used_provider.upper()}] ⚠️  Generated body flagged spam check — using DevOps fallback template")
             body = fallback_email_body(post_text)
 
+    body = ensure_experience_note(body, post_text)
     log.info(f"[{used_provider.upper()}] Drafted ({len(body.split())} words) via {provider_label} | Subject: '{subject}'")
     return subject, _with_greeting(body, greeting)

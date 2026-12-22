@@ -11,6 +11,10 @@ Structure confirmed from debug:
 Apply URL: https://wellfound.com/jobs/<id>-<slug>
 Pagination: page param in URL → /role/r/<slug>?page=2 etc.
 Posting time: JobListingSearchResult.liveStartAt (Unix seconds) → posted_at (see personal/wellfound/recency.py)
+
+Only the latest jobs: a listing posted more than max_age_days ago is dropped, a job this profile already saved is
+skipped (unless Wellfound re-posted it with a newer date), and a role's feed stops at a page that brings nothing
+new and recent: at once when it shows old jobs, from page 2 when it shows only saved ones (pages aren't by date).
 """
 
 import json
@@ -18,10 +22,12 @@ import random
 import time
 from collections import Counter
 from collections.abc import Callable
+from datetime import UTC, datetime
 
 from playwright.sync_api import Page
 
 from engine.core.log import get_logger
+from engine.core.recency import aware
 from engine.core.text import extract_emails as _extract_emails
 from engine.core.text import parse_experience as _parse_experience
 from personal.wellfound.recency import live_start
@@ -162,7 +168,23 @@ def _fill_experience(job: dict) -> None:
 
 
 def _new_stats() -> dict:
-    return {"pages": 0, "listings": 0, "dated": 0, "kept": 0, "skipped": Counter()}
+    return {"pages": 0, "listings": 0, "dated": 0, "kept": 0, "old": 0, "known": 0, "stopped_early": 0,
+            "remote_empty": 0, "remote_found": 0, "skipped": Counter()}
+
+
+def _age_days(job: dict, now: datetime) -> float | None:
+    p = job.get("posted_at")
+    return (now - aware(p)).total_seconds() / 86400 if isinstance(p, datetime) else None
+
+
+def _is_known(job: dict, known: dict) -> bool:
+    """Saved before by this profile, and not re-posted since (a newer posting date makes it new again)."""
+    if job["job_id"] not in known:
+        return False
+    before, now_posted = known[job["job_id"]], job.get("posted_at")
+    if isinstance(before, datetime) and isinstance(now_posted, datetime):
+        return aware(now_posted) <= aware(before)
+    return True
 
 
 def _scrape_role_pages(
@@ -174,78 +196,118 @@ def _scrape_role_pages(
     seen_ids: set | None = None,
     stats: dict | None = None,
     on_page: Callable[[list[dict]], None] | None = None,
+    max_age_days: int = 0,
+    known: dict | None = None,
 ) -> list[dict]:
     """
     Scrape multiple pages of a role listing.
-    Uses Wellfound's remote role feed or its role-and-location feed.
+    max_age_days: drop listings posted longer ago (0 = any age; a listing without a date is kept).
+    known: {job_id: posted_at} this profile already saved: skipped, and a page with nothing new and recent ends
+    this feed.
+    on_page: save the jobs kept from each completed page before requesting the next page.
 
-    keep(job) -> (ok, reason): the profile's broad role check, applied WHILE scraping. A Wellfound page also
-    lists the startups' other openings (sales, design…): those are dropped here. Every page is still read:
-    saving a few extra jobs is fine, missing one of yours is not.
+    keep(job) -> (ok, reason): the profile's broad role check, applied while scraping.
+    A page that fails only this check does not stop the feed.
     """
     all_jobs: list[dict] = []
     seen_ids = set() if seen_ids is None else seen_ids
     stats = _new_stats() if stats is None else stats
+    known = known or {}
+    now = datetime.now(UTC)
 
     loc = (location_slug or "").strip().lower()
 
-    if loc in ("", "worldwide", "global", "all", "remote"):
-        base_url = f"{WELLFOUND_BASE}/role/r/{slug}"
+    # Determine URL prefixes based on location preference
+    url_prefixes = []
+    if loc in ("", "worldwide", "global", "all"):
+        # Worldwide: scrape global feed (which includes worldwide & remote)
+        url_prefixes.append(f"{WELLFOUND_BASE}/role/r/{slug}")
+        # Also the remote-specific route, unless it came back empty twice this run (and never had a job): the
+        # worldwide feed already lists remote jobs, so an empty extra feed is only a wasted page per role.
+        if not (stats.get("remote_empty", 0) >= 2 and not stats.get("remote_found")):
+            url_prefixes.append(f"{WELLFOUND_BASE}/role/l/{slug}/remote")
+    elif loc == "remote":
+        url_prefixes.append(f"{WELLFOUND_BASE}/role/r/{slug}")
     else:
-        base_url = f"{WELLFOUND_BASE}/role/l/{slug}/{loc}"
+        url_prefixes.append(f"{WELLFOUND_BASE}/role/l/{slug}/{loc}")
 
-    for pg in range(1, max_pages + 1):
-        if pg == 1:
-            url = base_url
-        else:
-            url = f"{base_url}?page={pg}"
-
-        log.info(f"[WF Scraper]   Page {pg}: {url}")
-        try:
-            response = page.goto(url, wait_until="load", timeout=40000)
-            if response is not None and response.status >= 400:
-                log.warning(f"[WF Scraper]   Page {pg} returned HTTP {response.status}: {url}")
-                break
-            _wait_for_react(page, seconds=7)
-
-            jobs = _parse_apollo_state(page)
-            new  = [j for j in jobs if j["job_id"] not in seen_ids]
-            seen_ids.update(j["job_id"] for j in new)
-            stats["pages"] += 1
-            stats["listings"] += len(new)
-            stats["dated"] += sum(1 for j in new if j.get("posted_at"))
-            kept = []
-            for j in new:
-                j["role_slug"] = slug
-                _fill_experience(j)
-                ok, reason = keep(j) if keep else (True, "")
-                if ok:
-                    kept.append(j)
-                else:
-                    stats["skipped"][reason] += 1
-            stats["kept"] += len(kept)
-            all_jobs.extend(kept)
-            if keep:
-                log.info(f"[WF Scraper]   → {len(new)} listings on page {pg}, "
-                      f"{len(kept)} match your profile ({len(all_jobs)} kept)")
+    for base_url in url_prefixes:
+        is_extra_remote = loc in ("", "worldwide", "global", "all") and base_url.endswith("/remote")
+        for pg in range(1, max_pages + 1):
+            if pg == 1:
+                url = base_url
             else:
-                log.info(f"[WF Scraper]   → {len(new)} jobs on page {pg} ({len(all_jobs)} total)")
+                url = f"{base_url}?page={pg}"
 
-        except Exception as e:
-            message = str(e).lower()
-            if ("target page, context or browser has been closed" in message
-                    or "connection closed while reading from the driver" in message
-                    or page.is_closed()):
-                raise BrowserClosedError("Wellfound browser closed during discovery") from e
-            log.info(f"[WF Scraper]   Page {pg} error: {e}")
-            break
+            log.info(f"[WF Scraper]   Page {pg}: {url}")
+            try:
+                response = page.goto(url, wait_until="load", timeout=40000)
+                if response is not None and response.status >= 400:
+                    log.warning(f"[WF Scraper]   Page {pg} returned HTTP {response.status}: {url}")
+                    if response.status != 404 or not is_extra_remote:
+                        break
+                    jobs = []
+                else:
+                    _wait_for_react(page, seconds=7)
+                    jobs = _parse_apollo_state(page)
+                if pg == 1 and is_extra_remote:
+                    stats["remote_found" if jobs else "remote_empty"] = stats.get(
+                        "remote_found" if jobs else "remote_empty", 0) + 1
+                    if not jobs and stats["remote_empty"] == 2 and not stats.get("remote_found"):
+                        log.info("[WF Scraper]   The remote feed is empty again: the worldwide feed (which lists "
+                                 "remote jobs too) is read alone for the other roles")
+                new  = [j for j in jobs if j["job_id"] not in seen_ids]
+                seen_ids.update(j["job_id"] for j in new)
+                stats["pages"] += 1
+                stats["listings"] += len(new)
+                stats["dated"] += sum(1 for j in new if j.get("posted_at"))
+                old = [j for j in new if max_age_days and (_age_days(j, now) or 0) > max_age_days]
+                saved = [j for j in new if j not in old and _is_known(j, known)]
+                todo = [j for j in new if j not in old and j not in saved]
+                stats["old"] += len(old)
+                stats["known"] += len(saved)
+                kept = []
+                for j in todo:
+                    j["role_slug"] = slug
+                    _fill_experience(j)
+                    ok, reason = keep(j) if keep else (True, "")
+                    if ok:
+                        kept.append(j)
+                    else:
+                        stats["skipped"][reason] += 1
+                stats["kept"] += len(kept)
+                all_jobs.extend(kept)
+                skipped_txt = ", ".join(t for t in (
+                    f"{len(old)} older than {max_age_days} days" if old else "",
+                    f"{len(saved)} already saved" if saved else "") if t)
+                log.info(f"[WF Scraper]   → {len(new)} listings on page {pg}"
+                         + (f" ({skipped_txt})" if skipped_txt else "")
+                         + (f", {len(kept)} new for your profile" if keep else f", {len(kept)} new")
+                         + f" ({len(all_jobs)} kept)")
 
-        if kept and on_page is not None:
-            on_page(kept)
-        # A nonempty page of duplicates can still have unseen listings on later pages.
-        if not jobs:
-            break
-        time.sleep(random.uniform(2, 4))
+            except Exception as e:
+                message = str(e).lower()
+                if ("target page, context or browser has been closed" in message
+                        or "connection closed while reading from the driver" in message
+                        or page.is_closed()):
+                    raise BrowserClosedError("Wellfound browser closed during discovery") from e
+                log.info(f"[WF Scraper]   Page {pg} error: {e}")
+                break
+
+            if kept and on_page is not None:
+                on_page(kept)
+            # An empty page = no more pages. A page of jobs already seen in this run (on another role page
+            # or the worldwide feed) is NOT the end: later pages can still hold new ones, so keep going.
+            if not jobs:
+                break
+            # Listings, but none both new and recent: the rest of this feed is old or already saved. Old ones
+            # end it at once; a page of saved ones gets one more page (the order isn't by date).
+            if new and not todo and (old or pg >= 2):
+                stats["stopped_early"] += 1
+                log.info("[WF Scraper]   ⏭️  Nothing new and recent on this page: next feed")
+                break
+
+            time.sleep(random.uniform(2, 4))
 
     return all_jobs
 
@@ -260,9 +322,11 @@ def scrape_wellfound_jobs(
     keep: Callable[[dict], tuple[bool, str]] | None = None,
     stats: dict | None = None,
     on_page: Callable[[list[dict]], None] | None = None,
+    max_age_days: int = 0,
+    known: dict | None = None,
 ) -> list[dict]:
     """
-    Scrape Wellfound jobs for all given role slugs.
+    Scrape Wellfound jobs for all given role slugs (only the latest: see max_age_days / known in _scrape_role_pages).
     Returns deduplicated list of job dicts with full descriptions.
 
     keep: the profile filter (see _scrape_role_pages); None keeps every listing (--all-roles).
@@ -281,7 +345,8 @@ def scrape_wellfound_jobs(
         # Scrape up to 3 pages per role (deduplicated across roles through the shared seen_ids)
         max_pages = max(1, min(3, max_per_role // 20))
         jobs      = _scrape_role_pages(page, slug, max_pages=max_pages, location_slug=location_slug,
-                                       keep=keep, seen_ids=seen_ids, stats=stats, on_page=on_page)
+                                       keep=keep, seen_ids=seen_ids, stats=stats, max_age_days=max_age_days,
+                                       known=known, on_page=on_page)
         all_jobs.extend(jobs)
 
         status = "📌" if jobs else "⚠️ "
@@ -293,6 +358,10 @@ def scrape_wellfound_jobs(
               f"on {stats['pages']} pages across {len(role_slugs)} roles")
     else:
         log.info(f"\n[WF Scraper] Total: {len(all_jobs)} jobs across {len(role_slugs)} roles")
+    if stats["old"] or stats["known"]:
+        log.info(f"[WF Scraper] 🆕 Latest only: {stats['old']} listings older than {max_age_days} days and "
+                 f"{stats['known']} already saved were skipped; {stats['stopped_early']} feeds stopped early "
+              "(WF_MAX_JOB_AGE_DAYS; --rescrape includes saved jobs)")
     _log_posting_dates(stats)
     return all_jobs
 

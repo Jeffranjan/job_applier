@@ -16,6 +16,7 @@ from engine.ai.relevance_filter import is_job_relevant
 from engine.ai.router import check_llm_status
 from engine.core.config import Config
 from engine.core.log import get_logger
+from engine.linkedin.post_leads import build_post_lead, export_leads_csv, leads_csv_path, log_post_leads
 from engine.mail.email_verifier import DNS_TEMPORARY_FAILURE, is_personal_email, verify_email
 from engine.mail.smtp_handler import SMTPHandler
 from personal.linkedin.database.mongo_handler import MongoHandler
@@ -24,6 +25,29 @@ from personal.linkedin.scraper.linkedin_scraper import BrowserClosedError, run_s
 from personal.linkedin.scraper.session_manager import get_authenticated_browser
 
 log = get_logger(__name__)
+
+
+def add_trend_queries() -> list[str]:
+    """Add the last --tech-trends run's "#hiring #<skill>" searches (TRENDS_FOR_LINKEDIN, on by default)."""
+    try:
+        from engine.trends.main import for_linkedin
+        extra = for_linkedin()
+    except Exception:                                # trends are a bonus: never a reason to stop
+        return []
+    have = {q.strip().lower() for q in Config.LINKEDIN_HASHTAGS}
+    added = [q for q in extra if q.lower() not in have]
+    Config.LINKEDIN_HASHTAGS.extend(added)           # the same list as LINKEDIN_SEARCH_QUERIES
+    if added:
+        log.info(f"[Scraper] 🔥 Tech Trends adds {len(added)} searches: {', '.join(added)} (TRENDS_FOR_LINKEDIN=false "
+                 "turns this off)")
+    return added
+
+
+def rescrape_limit(value) -> int:
+    """--rescrape N reads the top N posts of each query; bare --rescrape uses LINKEDIN_RESCRAPE_MAX_POSTS."""
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return value
+    return Config.LINKEDIN_RESCRAPE_MAX_POSTS
 
 
 def incremental_options(db) -> dict:
@@ -55,6 +79,31 @@ def incremental_options(db) -> dict:
              f"shorter date filter (the rest: {label(configured)}). {saved} posts you already saved are skipped "
              "while scrolling. Full search: --rescrape or LINKEDIN_INCREMENTAL=false")
     return {"date_filter_for": date_filter_for, "known": known}
+
+
+def relevant_pending(pending: list[dict]) -> list[dict]:
+    """
+    The role guardrail before sending: only leads whose post hires for your role or a similar one (and fits your
+    years, seniority and --k8s) are kept. Checked again right before sending, so a backlog saved under older rules,
+    or a post without its text, is never emailed.
+    """
+    kept: list[dict] = []
+    skipped: list[tuple[str, str]] = []
+    for r in pending:
+        ok, reason = is_job_relevant(r.get("post_text", ""))
+        if ok:
+            kept.append(r)
+        else:
+            skipped.append((r.get("email", "?"), reason))
+    if skipped:
+        label = "Kubernetes filter" if Config.KUBERNETES_MODE else "Role guardrail"
+        log.info(f"[Pipeline] 🛡️  {label}: {len(kept)}/{len(pending)} pending email(s) fit your roles "
+                 f"({len(skipped)} skipped: other roles, seniority or years)")
+        for email, reason in skipped[:5]:
+            log.info(f"[Pipeline]     ⏭️  Skipped {email}: {reason}")
+        if len(skipped) > 5:
+            log.info(f"[Pipeline]     … and {len(skipped) - 5} more")
+    return kept
 
 
 def print_banner():
@@ -149,8 +198,10 @@ def run_pipeline(scrape_only: bool = False):
     # ── Track totals for summary (initialized here so always defined) ──────
     # Posts are saved, filtered and mined for emails after EACH search query (see process_batch), so an
     # interrupted run keeps everything already scraped and RAM never holds more than one query's posts.
-    scrape_stats = {"posts": 0, "new_posts": 0, "relevant": 0, "skipped": 0, "emails_found": 0, "new_emails": 0}
+    scrape_stats = {"posts": 0, "new_posts": 0, "relevant": 0, "skipped": 0, "emails_found": 0, "new_emails": 0, "leads": 0}
     newly_saved_emails: set[str] = set()
+    run_leads: list[dict] = []
+    seen_lead_keys: set[str] = set()
 
     if Config.SCRAPE_MODE:
         # ─────────────────────────────────────────────────────────
@@ -162,14 +213,31 @@ def run_pipeline(scrape_only: bool = False):
               f"Max Target Exp: <= {Config.MAX_TARGET_EXPERIENCE} years")
 
         def process_batch(posts: list[dict]) -> None:
-            """STEP 1-3 for one search query: save posts → filter → extract & save emails (right away)."""
+            """STEP 1-3 for one search query: save posts → filter → extract leads, phones, links & emails."""
             scrape_stats["posts"] += len(posts)
             relevant = []
             for post in posts:
+                lead = build_post_lead(post)
+                # Enrich post document so scraped_posts in MongoDB also stores extracted metadata
+                post["job_title"] = lead["job_title"]
+                post["experience_required"] = lead["experience_required"]
+                post["location"] = lead["location"]
+                post["phones"] = lead["phones"]
+                post["emails"] = lead["emails"]
+                post["job_links"] = lead["job_links"]
+                post["apply_links"] = lead["apply_links"]
+
                 if db.save_post(post):
                     scrape_stats["new_posts"] += 1
                 if is_job_relevant(post.get("post_text", ""))[0]:
                     relevant.append(post)
+                    if hasattr(db, "save_job_lead"):
+                        db.save_job_lead(lead)
+                    lkey = lead["post_url"] or lead["content_hash"] or f"{lead['poster_name']}|{lead['job_title']}"
+                    if lkey not in seen_lead_keys:
+                        seen_lead_keys.add(lkey)
+                        run_leads.append(lead)
+                        scrape_stats["leads"] += 1
             scrape_stats["relevant"] += len(relevant)
             scrape_stats["skipped"] += len(posts) - len(relevant)
             found = extract_emails_from_posts(relevant) if relevant else []
@@ -221,6 +289,17 @@ def run_pipeline(scrape_only: bool = False):
         else:
             log.info("[Pipeline] ℹ️  No relevant posts found in this scrape.")
 
+        # ─────────────────────────────────────────────────────────
+        # STEP 3: Print Job Links, Phones, Details & Export CSV
+        # ─────────────────────────────────────────────────────────
+        print_step(3, "EXTRACTED JOB POSTS, LINKS & PHONES → CSV + MONGODB")
+        csv_out = leads_csv_path(Config.PROFILE_NAME)
+        if run_leads:
+            export_leads_csv(run_leads, csv_out)
+            log_post_leads(run_leads, csv_path=csv_out)
+        else:
+            log.info("[Leads] ℹ️  No relevant job leads collected in this scrape.")
+
         if scrape_only:
             elapsed = int((datetime.now() - start_time).total_seconds())
             stats = db.get_stats()
@@ -268,13 +347,8 @@ def run_pipeline(scrape_only: bool = False):
     else:
         pending_emails = db.get_pending_emails()
 
-    if Config.KUBERNETES_MODE and pending_emails:
-        before = len(pending_emails)
-        pending_emails = [
-            r for r in pending_emails
-            if is_job_relevant(r.get("post_text", ""))[0]
-        ]
-        log.info(f"[Pipeline] ☸️  Kubernetes filter: {len(pending_emails)}/{before} pending email(s) are Kubernetes roles")
+    if pending_emails:
+        pending_emails = relevant_pending(pending_emails)
 
     # Never email an address that was already emailed by ANY platform/profile (before spending AI calls)
     if pending_emails:
@@ -492,15 +566,20 @@ def run(args: argparse.Namespace) -> None:
         sys.exit(0 if ok else 1)
     if args.dry_run:
         Config.DRY_RUN = True
-    if getattr(args, "rescrape", False):
+    rescrape = getattr(args, "rescrape", None)
+    if rescrape is not None and rescrape is not False:
         Config.LINKEDIN_QUERY_COOLDOWN_HOURS = 0
         Config.LINKEDIN_INCREMENTAL = False          # full date window, and posts you have are read again
+        Config.MAX_POSTS_PER_SEARCH = min(Config.MAX_POSTS_PER_SEARCH, rescrape_limit(rescrape))
+        log.info(f"[Scraper] 🔁 --rescrape: every query again, top {Config.MAX_POSTS_PER_SEARCH} posts of each")
     if args.kubernetes:
         Config.enable_kubernetes_mode()
     if args.email_only:
         Config.SCRAPE_MODE = False
     elif args.scrape or args.scrape_only:
         Config.SCRAPE_MODE = True
+    if Config.SCRAPE_MODE:
+        add_trend_queries()
     try:
         run_pipeline(scrape_only=args.scrape_only)
     except KeyboardInterrupt:

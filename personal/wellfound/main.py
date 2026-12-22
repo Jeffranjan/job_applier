@@ -137,7 +137,7 @@ def is_job_relevant(job: dict) -> tuple[bool, str]:
     Returns (is_relevant, reason).
     """
     from personal.wellfound.role_filter import is_desired_job
-    return is_desired_job(
+    ok, why = is_desired_job(
         job,
         exclude=Config.EXCLUDE_TITLE_KEYWORDS,
         max_experience=Config.MAX_TARGET_EXPERIENCE,
@@ -145,6 +145,83 @@ def is_job_relevant(job: dict) -> tuple[bool, str]:
         allow=Config.allow(),
         **_role_rules(),
     )
+    if ok:
+        ok_role, why_role = role_guardrail(job.get("title") or "")
+        if not ok_role:
+            return False, why_role
+        too_old = job_too_old(job)
+        if too_old:
+            return False, too_old
+    return ok, why
+
+
+def job_too_old(job: dict) -> str:
+    """Why a job is too old to apply to (posted more than WF_MAX_JOB_AGE_DAYS ago), or ''. A job without a posting
+    date is at least as old as when it was saved (it can't be newer than that); with neither it isn't too old."""
+    from datetime import UTC, datetime
+
+    from engine.core.recency import aware
+    from personal.wellfound.recency import posted_at
+    if not Config.MAX_JOB_AGE_DAYS:
+        return ""
+    when, how = posted_at(job), "posted"
+    if when is None and isinstance(job.get("scraped_at"), datetime):
+        when, how = aware(job["scraped_at"]), "saved"
+    if when is None:
+        return ""
+    days = (datetime.now(UTC) - when).total_seconds() / 86400
+    return f"{how} {days:.0f} days ago (WF_MAX_JOB_AGE_DAYS={Config.MAX_JOB_AGE_DAYS})" \
+        if days > Config.MAX_JOB_AGE_DAYS else ""
+
+
+def known_jobs(db, rescrape: bool = False) -> dict:
+    """{job_id: posted_at} of the jobs this profile already saved: the scraper skips them (latest only).
+    --rescrape includes previously saved jobs while keeping the age filter."""
+    if rescrape:
+        log.info("[WF Scraper] 🔁 --rescrape: saved jobs included, age cutoff still applies")
+        return {}
+    try:
+        return {d["job_id"]: d.get("posted_at")
+                for d in db.jobs.find({"scraped_for": Config.PROFILE_NAME}, {"_id": 0, "job_id": 1, "posted_at": 1})
+                if d.get("job_id")}
+    except Exception:
+        return {}
+
+
+def role_guardrail(title: str) -> tuple[bool, str]:
+    """
+    The role guardrail (shared with LinkedIn): the title must be your role or a similar one: "Software Engineer,
+    Frontend" or "AWS Sales Executive" isn't, for a DevOps profile. WF_ANY_TECH_JOB=yes means any tech title is yours:
+    then only non-tech titles (sales, HR, hardware… as is_tech_title judges them) stay out.
+    """
+    from engine.ai.relevance_filter import role_title_check
+    ok, why = role_title_check(title, extra_titles=desired_title_keywords())
+    if ok or not Config.ANY_TECH_JOB:
+        return ok, why
+    from personal.wellfound.role_filter import is_tech_title
+    return (True, "a tech job (WF_ANY_TECH_JOB=yes)") if is_tech_title(title, Config.TECH_EXCEPT or None) else (ok, why)
+
+
+def relevant_pending_emails(pending: list[dict]) -> list[dict]:
+    """Recruiter emails waiting to be sent, checked again right before sending: only those for a job title that is
+    your role or a similar one (a backlog saved under older rules or another profile's roles is never emailed)."""
+    kept: list[dict] = []
+    skipped: list[tuple[str, str, str]] = []
+    for rec in pending:
+        title = (rec.get("job_title") or "").strip()
+        ok, why = role_guardrail(title) if title else (False, "no job title saved to check")
+        if ok:
+            kept.append(rec)
+        else:
+            skipped.append((rec.get("email", "?"), title or "?", why))
+    if skipped:
+        log.info(f"[Pipeline] 🛡️  Role guardrail: {len(kept)}/{len(pending)} recruiter email(s) are for your roles "
+                 f"({len(skipped)} skipped)")
+        for email, title, why in skipped[:5]:
+            log.info(f"[Pipeline]     ⏭️  Skipped {email} ({title[:60]}): {why}")
+        if len(skipped) > 5:
+            log.info(f"[Pipeline]     … and {len(skipped) - 5} more")
+    return kept
 
 
 def apply_queue(candidates: list[dict], limit: int, sort: str = "latest") -> list[dict]:
@@ -454,6 +531,8 @@ def run_pipeline(args=None):
                 keep=None if all_roles else is_role_for_profile,
                 stats=scrape_stats,
                 on_page=save_page,
+                max_age_days=Config.MAX_JOB_AGE_DAYS,
+                known=known_jobs(db, rescrape=getattr(args, "rescrape", None) is not None),
             )
         except (BrowserClosedError, KeyboardInterrupt):
             log.warning(f"[Pipeline] Wellfound scrape stopped. {new_jobs} new jobs saved from completed pages. "
@@ -673,7 +752,7 @@ def run_pipeline(args=None):
 
     # ── STEP 5: DNS Verify Emails ─────────────────────────────────
     print_step(5, "VERIFY RECIPIENT EMAILS (DNS & MX RECORDS)")
-    pending_emails = db.get_pending_emails(Config.EMAIL_COOLDOWN_DAYS)
+    pending_emails = relevant_pending_emails(db.get_pending_emails(Config.EMAIL_COOLDOWN_DAYS))
 
     # Never email an address already emailed by ANY platform/profile (checks every relevant DB)
     if pending_emails:

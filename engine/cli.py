@@ -81,7 +81,8 @@ def _require_personal(platform: str) -> None:
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     """Parse optional CLI overrides for profile, dry-run, and scrape mode."""
-    parser = argparse.ArgumentParser(description="Job Applier: LinkedIn (default), Naukri, Wellfound, Remote Radar, Company Intel")
+    parser = argparse.ArgumentParser(description="Job Applier: LinkedIn (default), Naukri, Wellfound, Remote Radar, "
+                                                 "Company Intel, X Radar")
     parser.add_argument(
         "--profile",
         type=str,
@@ -119,6 +120,67 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Remote Radar: open every matched job link in your browser",
     )
+    # ── Tech Trends ────────────────────────────────────────
+    parser.add_argument("--tech-trends", dest="tech_trends", action="store_true",
+                        help="Tech Trends: what's hot in tech, AI, startups, funding and the economy (last "
+                             "TRENDS_DAYS=14 days) from Hacker News, GitHub, dev.to, Lobsters and news feeds; report "
+                             "under exports/, and X Radar / LinkedIn / Company Intel (--source trends) use the trends. "
+                             "--status shows the last run")
+    parser.add_argument("--x-trends", dest="x_trends", action="store_true",
+                        help="X Trends: read X's Top search (popular posts) for AI, dev, DevOps, startups, launches, "
+                             "science, tech news and connection posts (or --keywords / --hashtags) with the X bot, and "
+                             "show what people engage with most: kinds of post, formats, topics, terms. --status "
+                             "analyses what was read (no browsing), --preview-search shows the searches")
+    # ── X Radar ────────────────────────────────────────────
+    parser.add_argument("--x-radar", dest="x_radar", action="store_true",
+                        help="X Radar: read X searches (hiring posts, people) with the X bot on its separate account")
+    parser.add_argument("--jobs", action="store_true", help="X Radar: only hiring searches (Latest tab)")
+    parser.add_argument("--people", action="store_true", help="X Radar: only People searches")
+    parser.add_argument("--hashtags", type=str, default=None,
+                        help="X Radar / X Trends: search only these hashtags this run, e.g. devopsjobs,hiring "
+                             "(# optional)")
+    parser.add_argument("--companies", action="store_true",
+                        help="X Radar: dedicated search for companies hiring & engineering teams")
+    parser.add_argument("--ceo", action="store_true",
+                        help="X Radar: dedicated search for CEOs & founders")
+    parser.add_argument("--cto", action="store_true",
+                        help="X Radar: dedicated search for CTOs & engineering leaders")
+    parser.add_argument("--product", action="store_true",
+                        help="X Radar: dedicated search for product launches, SaaS & #buildinpublic")
+    parser.add_argument("--location", type=str, default=None,
+                        help="X Radar: focus searches & scoring on a location (e.g. Bengaluru, Remote, India). "
+                             "Naukri: search and apply only to jobs in these places this run "
+                             "(e.g. Pune or \"Bangalore, remote\"; replaces NAUKRI_LOCATIONS)")
+    parser.add_argument("--raw", action="store_true",
+                        help="X Radar: use pure raw keyword/regex filtering, extraction & sorting without AI")
+    parser.add_argument("--reanalyse", action="store_true",
+                        help="X Radar: run the AI analysis again on saved posts (no browsing)")
+    parser.add_argument("--eval-analysis", dest="eval_analysis", action="store_true",
+                        help="X Radar: measure the AI analysis on made-up labelled posts (a few AI calls)")
+    parser.add_argument("--list", dest="x_list", nargs="?", const="act_now", default=None, metavar="BUCKET",
+                        help="X Radar: show a bucket's discoveries, best first (act_now, worth_a_look, watch, "
+                             "archived, all; default act_now)")
+    parser.add_argument("--calibrate", action="store_true",
+                        help="X Radar: mark discoveries 👍 / 👎 and refit the scoring weights")
+    parser.add_argument("--digest", action="store_true",
+                        help="X Radar: today's digest (act now, collaborators, launches, funding, problems, open "
+                             "source) and the trends, as HTML + CSV under exports/")
+    parser.add_argument("--trends", action="store_true",
+                        help="X Radar: rising topics and technologies (last 7 days vs the 4 weeks before) and the "
+                             "companies seen most")
+    parser.add_argument("--entity", metavar="NAME", default=None,
+                        help="X Radar: everything about one company (domain or name) or person (@handle): "
+                             "discoveries, research, emails, replies")
+    parser.add_argument("--export", dest="x_export", action="store_true",
+                        help="X Radar: CSV files of the discoveries, people, emails, phones and links (exports/)")
+    parser.add_argument("--forget", metavar="HANDLE", default=None,
+                        help="X Radar: delete a person (@handle) and the contacts saved from their posts")
+    parser.add_argument("--x-engage", dest="x_engage", action="store_true",
+                        help="X replies: the AI picks recent saved posts where you can add something and drafts "
+                             "replies (review mode shows them; nothing is posted without --approve)")
+    parser.add_argument("--approve", nargs="?", const="all", default=None, metavar="ID[,ID]|all",
+                        help="X replies: post the drafted replies you approve (max 5 a day, 20-60 min apart)")
+    parser.add_argument("--reject", default=None, metavar="ID[,ID]|all", help="X replies: drop drafted replies")
     parser.add_argument(
         "--title",
         type=str,
@@ -140,12 +202,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Research companies: founders + socials, public emails, funding, open jobs (YC open data or your domains)",
     )
     parser.add_argument("--source", choices=["yc", "wellfound", "boards", "hn", "remoteintech", "oss", "techstars",
-                                             "vc", "wikidata", "all"],
+                                             "vc", "wikidata", "trends", "all"],
                         default=None,
                         help="Company Intel: where companies come from (yc, wellfound, boards = Himalayas/WWR/…, "
                              "hn = Hacker News \"Who is hiring?\", remoteintech = Remote In Tech list, "
                              "oss = open-source companies, techstars, vc = VC portfolio job boards, "
-                             "wikidata = companies based in --city, all)")
+                             "wikidata = companies based in --city, trends = startups and funded companies from "
+                             "the last --tech-trends run, all)")
     parser.add_argument("--domain", action="append", help="Company Intel: research this domain (repeatable)")
     parser.add_argument("--domains-file", type=str, default=None, help="Company Intel: file with one domain per line")
     parser.add_argument("--regions", type=str, default=None, help="Company Intel: YC regions, e.g. Remote,India")
@@ -157,9 +220,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                              "hq = based there, jobs = your roles open there")
     parser.add_argument("--include-remote", action="store_true",
                         help="Company Intel with --city: remote roles open to your country count as in the city")
-    parser.add_argument("--keywords", type=str, default=None, help="Company Intel: YC tag keywords, e.g. devops,infrastructure")
+    parser.add_argument("--keywords", type=str, default=None,
+                        help="Company Intel: YC tag keywords, e.g. devops,infrastructure. "
+                             "X Radar: search only these words this run, e.g. kubernetes,\"platform engineer\". "
+                             "X Trends: what goes viral about these words (X's Top tab)")
     parser.add_argument("--all-companies", action="store_true", help="Company Intel: include YC companies not hiring")
-    parser.add_argument("--refresh", action="store_true", help="Company Intel: re-research recently researched companies")
+    parser.add_argument("--refresh", action="store_true",
+                        help="Company Intel: re-research recently researched companies. --find-email: open the "
+                             "profile again instead of the saved result")
     parser.add_argument("--export-only", action="store_true", help="Company Intel: export all stored companies and exit")
     parser.add_argument("--setup", action="store_true", help="Company Intel: check storage, profile and AI setup")
     parser.add_argument("--min-fit", type=int, default=0, metavar="N",
@@ -175,9 +243,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                         help="AI providers for this run, in order, e.g. --ai claude,openai or --ai gemini,claude "
                              "(bedrock, gemini, claude, openai/chatgpt, grok, ollama, assisted). Overrides ENABLE_* switches. "
                              "'assisted' = you paste prompts into ChatGPT/Claude/Gemini in your browser (no API key).")
-    parser.add_argument("--rescrape", action="store_true",
-                        help="LinkedIn: search every query again, even ones finished recently "
-                             "(default: skip queries searched within LINKEDIN_QUERY_COOLDOWN_HOURS)")
+    parser.add_argument("--rescrape", nargs="?", type=int, const=0, default=None, metavar="N",
+                        help="LinkedIn: search every query again (even ones finished recently), reading only the "
+                             "top N newest posts of each (default LINKEDIN_RESCRAPE_MAX_POSTS=10). "
+                             "Wellfound: read every role page again, jobs already saved included")
     parser.add_argument("--assisted-site", choices=["chatgpt", "claude", "gemini"], default=None,
                         help="Assisted mode: which chat website to open (default ASSISTED_SITE or chatgpt)")
     parser.add_argument("--assisted-batch", choices=["export", "import"], default=None,
@@ -197,10 +266,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--query-report", action="store_true",
                         help="LinkedIn: which of your search queries find posts that fit you and emails (read-only, CSV)")
     parser.add_argument("--preview-search", action="store_true",
-                        help="LinkedIn: print the exact search and URL each query runs with your settings, and exit")
+                        help="LinkedIn / X Radar: print the exact search and URL each query runs with your settings, "
+                             "and exit")
     parser.add_argument("--dedupe-posts", action="store_true",
                         help="LinkedIn: remove repeat copies of the same post from the database (backup first; "
                              "--dry-run only counts)")
+    parser.add_argument("--find-email", dest="find_email", nargs="+", default=None, metavar="PROFILE",
+                        help="LinkedIn: the email a member shows (Contact info, About, their own website), one "
+                             "profile at a time with your logged-in bot: a link or a name, e.g. "
+                             "https://www.linkedin.com/in/jane-doe or jane-doe (several: one after another)")
+    parser.add_argument("--find-email-file", dest="find_email_file", default=None, metavar="FILE",
+                        help="LinkedIn: --find-email for every profile link in FILE (one per line, # comments)")
     # ── Drafts first: review in your mailbox, then send (every platform) ──
     parser.add_argument("--gmail-drafts", "--draft-only", dest="gmail_drafts", action="store_true",
                         help="Save every email to your mailbox's Drafts folder instead of sending it (any platform). "
@@ -346,16 +422,46 @@ def cli(argv: list[str] | None = None) -> None:
 
 def _route(args: argparse.Namespace) -> None:
     platforms = [n for n, on in (("--naukri", args.naukri), ("--remote-radar", args.remote_radar),
-                                 ("--wellfound", args.wellfound), ("--company-intel", args.company_intel)) if on]
+                                 ("--wellfound", args.wellfound), ("--company-intel", args.company_intel),
+                                 ("--x-radar", args.x_radar), ("--x-engage", args.x_engage),
+                                 ("--tech-trends", args.tech_trends), ("--x-trends", args.x_trends)) if on]
     if len(platforms) > 1:
         log.error(f"[CLI ERROR] Pick one platform per run, got: {' '.join(platforms)}")
         sys.exit(2)
     platform = next((name for name, on in (("naukri", args.naukri), ("remote_radar", args.remote_radar),
                                            ("company_intel", args.company_intel),
+                                           ("x", args.x_radar or args.x_engage or args.x_trends),
+                                           ("tech_trends", args.tech_trends),
                                            ("wellfound", args.wellfound or args.apply_only)) if on), "linkedin")
     if args.do_not_contact or args.allow_contact or args.do_not_contact_list:
         setup_logging("do_not_contact", args.profile, to_file=False)    # list upkeep: console only
         manage_do_not_contact(args)
+        sys.exit(0)
+    if (args.jobs or args.people or args.reanalyse or args.eval_analysis or args.x_list or args.calibrate
+            or args.digest or args.trends or args.entity or args.x_export or args.forget
+            or (args.hashtags and not args.x_trends)
+            or args.companies or args.ceo or args.cto or args.product or args.raw
+            or (args.location and not args.naukri)) \
+            and not args.x_radar:
+        log.error("[CLI ERROR] --jobs / --people / --hashtags / --companies / --ceo / --cto / --product / "
+                  "--raw / --reanalyse / --eval-analysis / --list / --calibrate / --digest / "
+                  "--trends / --entity / --export / --forget are for X Radar: add --x-radar "
+                  "(--location works with --x-radar or --naukri)")
+        sys.exit(2)
+    if (args.approve is not None or args.reject) and not args.x_engage:
+        log.error("[CLI ERROR] --approve / --reject are for X replies: add --x-engage")
+        sys.exit(2)
+    if args.x_trends and (args.preview_search or args.status):
+        setup_logging("x", args.profile, to_file=False)                     # read-only: console only
+        _require_personal("X")
+        from personal.x.trends import run_x_trends
+        run_x_trends(args)
+        sys.exit(0)
+    if args.x_radar and args.preview_search:
+        setup_logging("x", args.profile, to_file=False)                     # read-only: console only
+        _require_personal("X")
+        from personal.x.main import preview as preview_x
+        preview_x(args)
         sys.exit(0)
     if args.query_report or args.preview_search or args.dedupe_posts:
         if platforms:
@@ -374,6 +480,9 @@ def _route(args: argparse.Namespace) -> None:
         else:
             run_preview_search(args)
         sys.exit(0)
+    if (args.find_email or args.find_email_file) and platforms:
+        log.error("[CLI ERROR] --find-email uses your LinkedIn bot: run it without a platform flag")
+        sys.exit(2)
     if args.drafts or args.send_drafts:
         if platforms:
             log.error("[CLI ERROR] --drafts / --send-drafts work across every platform: run them without a platform flag")
@@ -397,6 +506,12 @@ def _route(args: argparse.Namespace) -> None:
         if not hold_run_lock(platform, args.profile):
             sys.exit(0)
 
+    if args.find_email or args.find_email_file:
+        _require_personal("LinkedIn")
+        from personal.linkedin.find_email import run_find_email
+        run_find_email(args)
+        sys.exit(0)
+
     # Route to other platforms if requested
     if args.naukri:
         _require_personal("naukri")
@@ -407,9 +522,28 @@ def _route(args: argparse.Namespace) -> None:
         from engine.discovery.main import run_pipeline as run_remote_radar_pipeline
         run_remote_radar_pipeline(args)
         sys.exit(0)
+    if args.tech_trends:
+        from engine.trends.main import run_tech_trends
+        run_tech_trends(args)
+        sys.exit(0)
     if args.company_intel:
         from engine.research.main import run_pipeline as run_company_intel_pipeline
         run_company_intel_pipeline(args)
+        sys.exit(0)
+    if args.x_radar:
+        _require_personal("X")
+        from personal.x.main import run_x_radar
+        run_x_radar(args)
+        sys.exit(0)
+    if args.x_trends:
+        _require_personal("X")
+        from personal.x.trends import run_x_trends
+        run_x_trends(args)
+        sys.exit(0)
+    if args.x_engage:
+        _require_personal("X")
+        from personal.x.engage import run_x_engage
+        run_x_engage(args)
         sys.exit(0)
     if args.wellfound or args.apply_only:
         _require_personal("wellfound")

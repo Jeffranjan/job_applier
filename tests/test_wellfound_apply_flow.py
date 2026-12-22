@@ -594,6 +594,7 @@ def test_the_run_stops_on_a_captcha_and_keeps_retry_jobs(monkeypatch):
     import personal.wellfound.main as wm
     from personal.wellfound.config import WellfoundConfig as C
 
+    monkeypatch.setattr(C, "MAX_JOB_AGE_DAYS", 0)       # fixed dates: the captcha stop is tested here, not the age
     backlog = [{"job_id": i, "title": "DevOps Engineer", "company": "Acme", "description": "", "min_exp": 0,
                 "max_exp": 3, "posted_at": datetime(2026, 12, 10 - n)} for n, i in enumerate(["a", "b", "c"])]
     outcome = {"a": "retry", "b": "stopped", "c": "applied"}
