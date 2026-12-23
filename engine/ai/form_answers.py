@@ -175,7 +175,7 @@ def _range_contains(option: str, value: float) -> bool:
 
 def _days(text: str) -> float | None:
     t = _norm(text)
-    if re.search(r"immediate|asap|right away|now\b|0 days?", t):
+    if re.search(r"immediate|asap|right away|\bnow\b|(?<![\d.])0 days?", t):   # not the "0 days" in "30 days"
         return 0.0
     n = _num(t)
     if n is None:
@@ -208,7 +208,8 @@ def rule_answer(q: dict, p: dict, job: dict) -> tuple[object, str] | None:
     # EEO: never answered on the candidate's behalf beyond "prefer not to say"
     if re.search(EEO_RE, text):
         if kind in OPTION_KINDS:
-            opt = find_option(options, r"prefer not|decline|don't wish|do not wish|not to (?:say|disclose|answer)|rather not")
+            opt = find_option(options, r"prefer not|decline|don'?t (?:wish|want)|do not (?:wish|want)|"
+                                       r"not to (?:say|disclose|answer)|rather not")
             return (opt, "rule") if opt else ("", "missing")
         return "", "missing"
 
@@ -240,6 +241,27 @@ def rule_answer(q: dict, p: dict, job: dict) -> tuple[object, str] | None:
             return p.get("last_name") or "", "rule"
         if re.search(r"full name|^your name|^name\b", text):
             return p.get("name") or "", "rule"
+        if re.search(r"\b(?:university|college|school|institut(?:e|ion))\b", text) and p.get("university") \
+                and not re.search(r"high school|secondary|perform|grade|result|why|describe", text):
+            return p["university"], "rule"
+        if re.search(r"discipline|field of study|\bmajor\b|speciali[sz]ation", text) and p.get("discipline"):
+            return p["discipline"], "rule"
+        if re.search(r"degree (?:result|grade|class|classification)|\bcgpa\b|\bgpa\b|university (?:result|grade)|"
+                     r"(?:degree|graduation) (?:percentage|score|marks)", text) and p.get("degree_result"):
+            return p["degree_result"], "rule"
+        if re.search(r"nationality|citizenship", text) and p.get("nationality"):
+            return p["nationality"], "rule"
+        if re.search(r"how did you (?:hear|find|learn|get to know)", text) and p.get("how_heard"):
+            return p["how_heard"], "rule"
+        if re.search(r"current (?:job |position |role )?title|(?:current|present|most recent) (?:designation|role|position)|"
+                     r"current or (?:previous|most recent|last) (?:job )?title|^(?:job )?title\b", text) \
+                and not re.search(r"why|about|tell|desired|apply", text) and p.get("role"):
+            return str(p.get("current_title") or p["role"]).split("|")[0].strip(), "rule"
+        if re.search(r"current (?:or (?:previous|most recent|last) )?(?:company|employer|organi[sz]ation)|"
+                     r"present (?:company|employer)|(?:previous|most recent|last) employer|"
+                     r"^(?:company|employer)(?: name)?\b", text) and not re.search(r"why|about|tell", text):
+            # only your own: no current company set → left for you (a fresher answers it themselves)
+            return (p["current_company"], "rule") if p.get("current_company") else ("", "missing")
         if re.search(r"time ?zone", text) and p.get("timezone"):
             return p["timezone"], "rule"
         if re.search(r"current (?:ctc|salary|compensation|pay)", text):
@@ -258,6 +280,15 @@ def rule_answer(q: dict, p: dict, job: dict) -> tuple[object, str] | None:
         if re.search(r"years?|how long", text) and re.search(r"experience|worked|working|using", text):
             yrs = years_for(text, p)
             return (f"{yrs:g}" if kind == "number" else f"{yrs:g} years"), "rule"
+        if re.search(r"postal|\bzip\b|pin ?code|post ?code", text) and p.get("postal_code"):
+            return p["postal_code"], "rule"
+        if re.search(r"address line ?1|street address|^address\b|home address|residential address", text) \
+                and not re.search(r"e-?mail|ip address|web", text) and p.get("address_line"):
+            return p["address_line"], "rule"
+        if re.search(r"^(?:city|town)\b", text) and p.get("city"):
+            return p["city"], "rule"
+        if re.search(r"^(?:state|province|region)\b", text) and p.get("state"):
+            return p["state"], "rule"
         if re.search(r"where are you (?:based|located)|current (?:city|location)|^location|^city", text):
             return p.get("current_location") or "", "rule"
         if re.search(r"highest (?:degree|qualification|education)|education", text) and p.get("highest_qualification"):
@@ -267,10 +298,44 @@ def rule_answer(q: dict, p: dict, job: dict) -> tuple[object, str] | None:
         return None
 
     if kind in OPTION_KINDS and options:
-        if re.search(r"how did you (?:hear|find)|where did you (?:hear|find)|source", text):
-            opt = find_option(options, r"wellfound|angel ?list|job board|online|website|other")
+        if re.search(r"how did you (?:hear|find|learn|get to know)|where did you (?:hear|find)|source", text):
+            opt = (closest_option(p.get("how_heard") or "", options)
+                   or find_option(options, r"wellfound|angel ?list|job board|online|website|other"))
             if opt:
                 return opt, "rule"
+        if re.search(r"^(?:state|province|region)\b", text) and p.get("state"):
+            opt = closest_option(p["state"], options)
+            if opt:
+                return opt, "rule"
+        if re.search(r"phone (?:device )?type|type of (?:phone|number)|device type", text):
+            opt = find_option(options, r"\bmobile\b|\bcell")
+            if opt:
+                return opt, "rule"
+        if re.search(r"nationality|citizenship", text) and p.get("nationality"):
+            opt = closest_option(p["nationality"], options)
+            if opt:
+                return opt, "rule"
+        if re.search(r"\bcountry\b", text) and not re.search(r"code|dial|authori|sponsor|visa|relocat|outside|other than",
+                                                              text) and p.get("country"):
+            opt = closest_option(p["country"], options)
+            if opt:
+                return opt, "rule"
+        if re.search(CONSENT_RE, text) or re.search(r"privacy (?:notice|policy)|have read", text):
+            opt = find_option(options, r"^(?:i )?(?:acknowledge|confirm|agree|accept|consent|i have read|yes)\b")
+            if opt:
+                return opt, "rule"
+        if re.search(r"^degree\b|degree (?:type|level)|highest (?:degree|qualification|level of education)", text) \
+                and (p.get("degree") or p.get("highest_qualification")):
+            opt = closest_option(p.get("degree") or "", options) or closest_option(p.get("highest_qualification") or "", options)
+            if opt:
+                return opt, "rule"
+        if re.search(r"discipline|field of study|\bmajor\b|speciali[sz]ation", text) and p.get("discipline"):
+            opt = closest_option(p["discipline"], options)
+            if opt:
+                return opt, "rule"
+        if re.search(r"\btravel|meet in person|in[- ]person (?:meet|event|gathering)", text) and is_yes_no(options) \
+                and p.get("willing_to_travel") is not None:
+            return (yes_option(options) if p["willing_to_travel"] else no_option(options)), "rule"
         if re.search(r"notice|when can you (?:start|join)|start date|availability|joining", text) and not is_yes_no(options):
             want = _num(p.get("notice_days")) if p.get("notice_days") not in (None, "") else None
             if p.get("immediate_joiner"):
@@ -456,6 +521,29 @@ def generic_pitch(p: dict, job: dict) -> str:
     return pitch + f" I'd welcome the chance to discuss how I can contribute to {company}."
 
 
+# answers that say nothing: with strict answers (p["strict_answers"], --ats-apply) they count as unanswered, so the
+# form waits for you instead of sending them
+_VAGUE = re.compile(r"^(?:n/?a|na|none|nil|unknown|tbd|no comment|i don'?t know|not (?:specified|applicable|available|"
+                    r"sure|known|provided|mentioned|disclosed)|to be (?:discussed|decided|confirmed)|"
+                    r"(?:i(?:'d| would)? be |i am |i'm )?(?:happy|glad|open) to (?:discuss|share|provide|talk)\b.*|"
+                    r"open to discussion\b.*|prefer not to (?:say|answer|disclose))[.!]?$", re.I)
+
+
+def is_vague(value) -> bool:
+    return isinstance(value, str) and bool(_VAGUE.match(value.strip()))
+
+
+def strict_fallback(q: dict, p: dict, job: dict):
+    """No usable answer, strict: the honest pitch only for a cover-letter / "why us" box; otherwise left for you
+    (required) or left empty (optional)."""
+    kind = q["kind"]
+    if kind == "textarea" and re.search(NOTE_RE, _norm(q.get("question"))):
+        return generic_pitch(p, job), "fallback"
+    if kind in TEXT_KINDS or kind == "date":
+        return "", "missing" if q.get("required") else "left blank"
+    return fallback_answer(q, p, job)
+
+
 def fallback_answer(q: dict, p: dict, job: dict):
     kind, options = q["kind"], q.get("options") or []
     if kind == "textarea":
@@ -525,13 +613,63 @@ def _memory_key(q: dict) -> tuple | None:
     return q["kind"], text, tuple(_norm(o) for o in q.get("options") or [])
 
 
+def _words_hit(pattern: str, text: str) -> bool:
+    """A saved answer's question words: every word appears in the question ('re:' starts a regex)."""
+    if pattern.lower().startswith("re:"):
+        try:
+            return bool(re.search(pattern[3:].strip(), text, re.I))
+        except re.error:
+            return False
+    words = re.findall(r"[a-z0-9+#/]+", pattern.lower())
+    return bool(words) and all(re.search(r"(?<![a-z0-9])" + re.escape(w), text) for w in words)
+
+
+def closest_option(value: str, options: list[str]) -> str | None:
+    """The option that is the given answer: same text, then one starting with it, then one containing it."""
+    v = _norm(value)
+    if not v:
+        return None
+    for test in (lambda o: _norm(o) == v, lambda o: _norm(o).startswith(v), lambda o: v in _norm(o),
+                 lambda o: _norm(o) in v and len(_norm(o)) > 2):
+        hit = next((o for o in options if test(o)), None)
+        if hit:
+            return hit
+    return None
+
+
+def saved_answer(q: dict, p: dict):
+    """Your own answer from form_answers.txt (the first line whose words are all in the question), or None."""
+    saved = p.get("saved_answers") or []
+    if not saved:
+        return None
+    text = _norm(q.get("question")) + " " + _norm(q.get("placeholder"))
+    for pattern, answer in saved:
+        if not _words_hit(pattern, text):
+            continue
+        if q["kind"] in OPTION_KINDS and q.get("options"):
+            opt = closest_option(answer, q["options"])
+            if opt:
+                return opt
+            continue                        # this answer isn't one of the options: try the next line
+        if q["kind"] == "checkbox":
+            return _norm(answer) in ("yes", "true", "1", "y", "agree", "✔")
+        return answer
+    return None
+
+
 def answer_questions(questions: list[dict], p: dict, job: dict, intro_note: str = "", generate=None,
                      memory: dict | None = None):
     """Returns (answers, logs). answers: {qid: {"value", "source"}}.
-    memory: a dict kept for the run; AI answers to option questions are reused from it (see REMEMBERED_KINDS)."""
+    memory: a dict kept for the run; AI answers to option questions are reused from it (see REMEMBERED_KINDS).
+    p["strict_answers"]: vague answers ("Not specified", "happy to discuss") count as unanswered (see _VAGUE)."""
+    strict = bool(p.get("strict_answers"))
     answers: dict[str, dict] = {}
     pending: list[dict] = []
     for q in questions:
+        mine = saved_answer(q, p)
+        if mine not in (None, ""):
+            answers[q["qid"]] = {"value": mine, "source": "saved"}
+            continue
         if intro_note and wants_intro_note(q, p):
             answers[q["qid"]] = {"value": intro_note, "source": "intro note"}
             continue
@@ -548,6 +686,8 @@ def answer_questions(questions: list[dict], p: dict, job: dict, intro_note: str 
         for q in pending:
             key = _memory_key(q)
             value = validate_ai_answer(q, memory[key], p) if key and key in memory else None
+            if strict and is_vague(value):
+                value = None
             if value not in (None, "", []):
                 answers[q["qid"]] = {"value": value, "source": "ai, remembered"}
             else:
@@ -567,13 +707,15 @@ def answer_questions(questions: list[dict], p: dict, job: dict, intro_note: str 
         ai = parse_ai_answers(raw)
         for q in pending:
             value = validate_ai_answer(q, ai.get(q["qid"]), p) if q["qid"] in ai else None
+            if strict and is_vague(value):
+                value = None
             if value not in (None, "", []):
                 answers[q["qid"]] = {"value": value, "source": "ai"}
                 key = _memory_key(q)
                 if memory is not None and key and len(memory) < MEMORY_LIMIT:
                     memory[key] = value
             else:
-                v, src = fallback_answer(q, p, job)
+                v, src = strict_fallback(q, p, job) if strict else fallback_answer(q, p, job)
                 answers[q["qid"]] = {"value": v, "source": src}
 
     logs = []

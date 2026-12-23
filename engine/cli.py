@@ -202,13 +202,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Research companies: founders + socials, public emails, funding, open jobs (YC open data or your domains)",
     )
     parser.add_argument("--source", choices=["yc", "wellfound", "boards", "hn", "remoteintech", "oss", "techstars",
-                                             "vc", "wikidata", "trends", "all"],
+                                             "vc", "wikidata", "trends", "mnc", "all"],
                         default=None,
                         help="Company Intel: where companies come from (yc, wellfound, boards = Himalayas/WWR/…, "
                              "hn = Hacker News \"Who is hiring?\", remoteintech = Remote In Tech list, "
                              "oss = open-source companies, techstars, vc = VC portfolio job boards, "
                              "wikidata = companies based in --city, trends = startups and funded companies from "
-                             "the last --tech-trends run, all)")
+                             "the last --tech-trends run, mnc = large companies hiring in India with their "
+                             "Workday / SmartRecruiters / Greenhouse job boards, all)")
     parser.add_argument("--domain", action="append", help="Company Intel: research this domain (repeatable)")
     parser.add_argument("--domains-file", type=str, default=None, help="Company Intel: file with one domain per line")
     parser.add_argument("--regions", type=str, default=None, help="Company Intel: YC regions, e.g. Remote,India")
@@ -291,6 +292,20 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                         help="List the apply links (job boards, forms, careers pages) in your saved LinkedIn hiring posts, "
                              "check them (still open? fits you?) and export a CSV. Reads saved posts only; --limit N "
                              "links checked per run (default 40), --open opens the top 10, --dry-run skips the checks")
+    parser.add_argument("--ats-apply", dest="ats_apply", nargs="?", const="all", default=None,
+                        choices=["all", "intel", "links", "naukri"],
+                        help="Apply on companies' own career sites: Greenhouse / Lever / Workday roles Company Intel "
+                             "found (intel), open Greenhouse / Lever links from --apply-links (links) and Naukri's "
+                             "'apply on company site' jobs (naukri); default all. Workday and other sites get an account "
+                             "(CAREER_ACCOUNT_EMAIL, a unique password per site). Visible window by default (you finish "
+                             "captchas / unanswerable questions); --limit N, --dry-run fills without sending, "
+                             "ATS_MAX_APPLIES_PER_DAY (15), ATS_MAX_PER_COMPANY (2 per 30 days)")
+    parser.add_argument("--ats-accounts", dest="ats_accounts", action="store_true",
+                        help="List the career-site accounts --ats-apply made or reset for this profile (sites, status; "
+                             "never the passwords, which are in Windows Credential Manager)")
+    parser.add_argument("--job-url", dest="job_url", default=None, metavar="URL",
+                        help="With --ats-apply: apply to this one job link (any career site), e.g. "
+                             "--ats-apply --job-url \"https://careers.example.com/jobs/42\"")
     parser.add_argument("--applied", action="append", default=None, metavar="URL",
                         help="Apply links: you applied through this link (repeatable)")
     parser.add_argument("--skip-link", action="append", default=None, metavar="URL",
@@ -498,6 +513,23 @@ def _route(args: argparse.Namespace) -> None:
         setup_logging("apply_links", args.profile, to_file=not (args.applied or args.skip_link))
         from engine.applylinks.main import run_apply_links
         run_apply_links(args)
+        sys.exit(0)
+    if args.ats_accounts:
+        setup_logging("ats_apply", args.profile, to_file=False)
+        from engine.atsapply.main import show_accounts
+        show_accounts(args)
+        sys.exit(0)
+    if args.ats_apply:
+        if platforms:
+            log.error("[CLI ERROR] --ats-apply reads saved jobs (Company Intel, apply links, Naukri): run it without a "
+                      "platform flag, e.g. --ats-apply naukri")
+            sys.exit(2)
+        setup_logging("ats_apply", args.profile, to_file=True)
+        from engine.core.run_lock import hold_run_lock
+        if not hold_run_lock("ats_apply", args.profile):
+            sys.exit(0)
+        from engine.atsapply.main import run_ats_apply
+        run_ats_apply(args)
         sys.exit(0)
     setup_logging(platform, args.profile, to_file=not args.status)     # --status is read-only: no log file
     if not args.status:
