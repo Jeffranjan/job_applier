@@ -273,12 +273,110 @@ def _guardrail_on() -> bool:
     return (Config.setting("ROLE_GUARDRAIL", "true") or "true").strip().lower() not in ("false", "0", "no", "off")
 
 
-def role_title_check(title: str, extra_titles: list[str] | None = None, unknown_ok: bool = True) -> tuple[bool, str]:
+def strict_titles_enabled() -> bool:
+    return Config.profile_setting("STRICT_ROLE_TITLES", "false").lower() in ("true", "yes", "1", "on")
+
+
+def _excluded_title(title: str) -> bool:
+    words = _words(title)
+    return any(_has(words, [_words(term).strip()]) for term in Config.EXCLUDE_TITLE_KEYWORDS)
+
+
+_GENERIC_TITLE = re.compile(
+    r"(?:(?:junior|jr|associate|entry level|mid level|remote|hiring|a|an|for|we|are|looking|seeking|"
+    r"position|role|opening|job|title|join|our|team|as|needed|wanted) )*"
+    r"(?:(?:software(?: development)?|application|product|founding) )?"
+    r"(?:engineer|developer|programmer|sde)(?: (?:i|ii|1|2|junior|remote))?"
+)
+_WEB_ROLE = re.compile(
+    r"\b(?:full ?stack|front ?end|back ?end|forward deployed|web(?: application)?|"
+    r"react(?: js)?|next ?js|node ?js|mern(?: stack)?) (?:software )?(?:developer|engineer)\b"
+)
+_WEB_WORK = re.compile(
+    r"\b(?:web (?:apps?|applications?|development|sites?|platforms?|interfaces?)|websites?|"
+    r"full ?stack (?:development|applications?|web|engineering)|"
+    r"(?:front ?end|back ?end) (?:development|engineering|services?|applications?|apis?|interfaces?|components?)|"
+    r"forward deployed (?:engineering|development)|rest(?:ful)? apis?|"
+    r"react (?:components?|interfaces?|dashboards?|apps?|applications?|ui)|"
+    r"node ?js (?:services?|apis?|backends?|applications?))\b"
+)
+_WEB_STACK = re.compile(r"\b(?:react(?: js)?|reactjs|next ?js|node ?js|express ?js|typescript|javascript|mern|trpc)\b")
+_OTHER_DOMAIN = re.compile(
+    r"\b(?:mobile|android|ios|react native|flutter|embedded|firmware|iot|iiot|hardware|"
+    r"devops|site reliability|qa|sdet|quality assurance|data science|machine learning|"
+    r"data engineering|data scientist|data engineer|cybersecurity|game development|desktop applications?|"
+    r"sales|recruitment|recruiter|marketing|customer support|technical support|ui ux designer)\b"
+)
+_TEAM_REFERENCE = re.compile(
+    r"\b(?:work(?:ing)? with|collaborat(?:e|ing) with|support|manage|recruit|hire|test|coordinate with) "
+    r"(?:our |the )?(?:\w+ ){0,3}(?:developers?|engineers?|designers?)\b"
+)
+_WEB_ACTION = re.compile(r"\b(?:build|building|develop|developing|implement|implementing|maintain|maintaining|"
+                         r"design|designing|deliver|delivering|create|creating|ship|shipping|write|writing)\b")
+_OPTIONAL_SKILL = re.compile(
+    r"\b(?:plus|bonus|preferred|desirable|optional|advantage|nice to have|good to have|"
+    r"added benefit|bonus points|a preference|a plus point)\b"
+)
+
+
+def _optional_profile_skill(words: str) -> bool:
+    """A single preferred web skill can qualify a generic role when it is on the candidate's résumé."""
+    if not _OPTIONAL_SKILL.search(words):
+        return False
+    skills = _words(Config.YOUR_SKILLS)
+    for match in _WEB_STACK.finditer(words):
+        term = match.group()
+        if _has(skills, [term]) or (term.startswith("react") and _has(skills, ["react", "react js", "reactjs"])):
+            return True
+    return False
+
+
+def _web_role_evidence(description: str) -> bool:
+    """A generic title needs a role, web responsibilities, or a clear web stack in the job itself."""
+    found = False
+    for line in re.split(r"[\n;!?]+|\.\s+", description):
+        words = _words(line)
+        if _TEAM_REFERENCE.search(words):
+            continue
+        if _OTHER_DOMAIN.search(words) or (_TITLE_RE.search(line) and _excluded_title(line)):
+            return False
+        if _excluded_title(line) or _has(words, _FUNCTION_WORDS):
+            continue
+        if _WEB_ROLE.search(words) or _WEB_WORK.search(words) or re.search(
+            r"\b(?:role|position|hiring|looking for|work as|focused on) (?:a |an )?"
+            r"(?:full ?stack|front ?end|back ?end|forward deployed)\b", words
+        ):
+            found = True
+        stack = {term.replace(" ", "") for term in _WEB_STACK.findall(words)}
+        if len(stack) >= 2 or (stack and _WEB_ACTION.search(words)) or _optional_profile_skill(words):
+            found = True
+    return found
+
+
+def matches_target_title(title: str, description: str = "") -> bool:
+    """Give title exclusions priority and require evidence for otherwise generic software roles."""
+    words = _words(title)
+    if _excluded_title(title) or _has(words, _FUNCTION_WORDS):
+        return False
+    if any(_has(words, [_words(term).strip()]) for term in Config.TARGET_ROLE_KEYWORDS):
+        return True
+    generic = _WEB_STACK.sub("", words)
+    if not _GENERIC_TITLE.fullmatch(" ".join(generic.split())):
+        return False
+    return _web_role_evidence(f"{title}\n{description}")
+
+
+def role_title_check(title: str, extra_titles: list[str] | None = None, unknown_ok: bool = True,
+                     description: str = "") -> tuple[bool, str]:
     """
     Is this job title one of your roles or a similar one? For boards with a real job title (Wellfound).
     Your roles: YOUR_ROLE, TARGET_ROLE_KEYWORDS, SIMILAR_ROLES and extra_titles (e.g. WF_TITLE_KEYWORDS); similar:
     the same or a related role family. A title naming no family ("Founding Engineer") passes when unknown_ok.
     """
+    if strict_titles_enabled():
+        if not matches_target_title(title, description):
+            return False, "Title or description outside configured target roles"
+        return True, "Matching role or web development responsibilities"
     if not _guardrail_on():
         return True, "role guardrail off (ROLE_GUARDRAIL=false)"
     titles, fams, own_words = _profile_scope()
@@ -344,14 +442,25 @@ def is_job_relevant(post_text: str) -> tuple[bool, str]:
         if pattern.search(normalized_text) or (len(kw_compact) > 3 and kw_compact in compact_text):
             matched_keywords.append(kw_clean)
 
-    if not matched_keywords:
+    strict = strict_titles_enabled()
+    if not matched_keywords and not strict:
         return False, "No matching profile keywords found in post"
 
     if Config.KUBERNETES_MODE and not K8S_ROLE_REGEX.search(normalized_text):
         return False, "Mentions Kubernetes but not for a DevOps/SRE/Platform/Cloud/K8s role"
 
     # ── 1b. Strict Profile Domain / Role-Title Guardrail ──────
-    off_domain = _is_off_domain_role_title(post_text)
+    if strict:
+        # A skill in a description or a second, unrelated opening is insufficient for outreach.
+        lines = [line for line in re.split(r"[\n;!?]+|\.\s+", post_text)
+                 if not _TEAM_REFERENCE.search(_words(line))]
+        titles = _role_titles("\n".join(lines))
+        if not titles or not all(matches_target_title(title, post_text) for title in titles):
+            return False, "Missing, mixed or off-target role titles"
+        # Keep qualifiers such as "(Java)" after the role noun, which _role_titles trims.
+        if any(_excluded_title(line) for line in lines if _TITLE_RE.search(line)):
+            return False, "Excluded role or technology in title"
+    off_domain = None if strict else _is_off_domain_role_title(post_text)
     if off_domain:
         return False, f"Off-domain role title ('{off_domain}') not in active profile roles"
 
@@ -369,4 +478,5 @@ def is_job_relevant(post_text: str) -> tuple[bool, str]:
     if exp_info["min_years"] is not None and exp_info["min_years"] > Config.MAX_TARGET_EXPERIENCE:
         return False, f"Requires {exp_info['min_years']}+ years exp (exceeds target of <= {Config.MAX_TARGET_EXPERIENCE} yrs)"
 
-    return True, f"Matched keywords: {', '.join(matched_keywords[:3])} | Exp: <= {Config.MAX_TARGET_EXPERIENCE} yrs"
+    evidence = ", ".join(matched_keywords[:3]) or "web development responsibilities"
+    return True, f"Matched keywords: {evidence} | Exp: <= {Config.MAX_TARGET_EXPERIENCE} yrs"

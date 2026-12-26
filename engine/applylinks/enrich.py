@@ -53,6 +53,7 @@ def _job_view(job: dict, keywords: list[str], max_exp: float) -> dict:
     return {"title": job.get("title", ""), "location": job.get("location", ""), "workplace": job.get("workplace") or
             ("remote" if job.get("remote") else ""), "posted_at": str(job.get("posted_at") or "")[:10],
             "url": job.get("url") or "", "salary": job.get("salary") or "",
+            "description": job.get("description") or "",
             "fits": bool(relevant_jobs([job], keywords, max_exp))}
 
 

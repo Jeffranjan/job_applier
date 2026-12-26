@@ -25,7 +25,7 @@ if hasattr(sys.stdout, "reconfigure"):
 if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
-from engine.ai.relevance_filter import K8S_ROLE_REGEX
+from engine.ai.relevance_filter import K8S_ROLE_REGEX, matches_target_title, strict_titles_enabled
 from engine.core.config import Config as BaseConfig
 from engine.core.log import get_logger, setup_logging
 from engine.core.paths import data_path
@@ -118,7 +118,7 @@ def is_remote_job_relevant(job: dict) -> tuple[bool, str]:
         return False, f"Not one of your titles (RR_TITLE_KEYWORDS): {title}"
     # RR_EXCLUDE_TITLE_KEYWORDS, unless the title also has a word of RR_EXCLUDE_UNLESS
     # (e.g. exclude "machine learning" unless "platform": "ML Platform Engineer" stays)
-    if any(t in title_low for t in Config.EXCLUDE_TITLE_KEYWORDS) and not any(
+    if any(_word_in(t, title_norm) for t in Config.EXCLUDE_TITLE_KEYWORDS) and not any(
             _word_in(t, title_norm) for t in Config.EXCLUDE_UNLESS):
         return False, f"Excluded title (RR_EXCLUDE_TITLE_KEYWORDS): {title}"
 
@@ -130,7 +130,10 @@ def is_remote_job_relevant(job: dict) -> tuple[bool, str]:
             else kw.lower() in full_text
         )
     ]
-    if not matched:
+    if strict_titles_enabled():
+        if not matches_target_title(title, desc):
+            return False, "No matching role or web development responsibilities"
+    elif not matched:
         return False, "No target keywords"
 
     if Config.KUBERNETES_MODE and not K8S_ROLE_REGEX.search(re.sub(r"[/_\-&]+", " ", full_text)):

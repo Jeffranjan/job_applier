@@ -27,7 +27,7 @@ if hasattr(sys.stdout, "reconfigure"):
 if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
 
-from engine.ai.relevance_filter import K8S_ROLE_REGEX
+from engine.ai.relevance_filter import K8S_ROLE_REGEX, matches_target_title, strict_titles_enabled
 from engine.core.config import Config as BaseConfig
 from engine.core.log import get_logger, setup_logging
 from engine.mail.email_verifier import DNS_TEMPORARY_FAILURE, verify_email
@@ -72,8 +72,10 @@ def is_job_relevant(job: dict, target_keywords: list[str], max_exp: float) -> bo
     title = (job.get("title") or "").strip()
     title_lower = title.lower()
     text = f"{title} {job.get('description', '')} {job.get('post_text', '')}".lower()
-
-    if not any(_kw_match(kw, text) for kw in target_keywords):
+    if strict_titles_enabled():
+        if not matches_target_title(title, job.get("description") or job.get("post_text") or ""):
+            return False
+    elif not any(_kw_match(kw, text) for kw in target_keywords):
         return False
 
     if Config.KUBERNETES_MODE:
@@ -372,11 +374,11 @@ def run_pipeline(args=None):
             _registry.close()
             if _dups or _repaired:
                 log.info(f"[Email] 🛡️  Skipped {_dups} already-emailed address(es) (marked {_repaired} stale record(s) as sent)")
-        if Config.KUBERNETES_MODE:
+        if Config.KUBERNETES_MODE or strict_titles_enabled():
             before = len(pending_emails)
             pending_emails = [e for e in pending_emails
                               if is_job_relevant(e, Config.TARGET_ROLE_KEYWORDS, Config.MAX_TARGET_EXPERIENCE)]
-            log.info(f"[Email] ☸️  Kubernetes filter: {len(pending_emails)}/{before} recruiter emails are K8s roles")
+            log.info(f"[Email] Role filter: {len(pending_emails)}/{before} recruiter emails match your roles")
         today = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
         sent_today = db.sent.count_documents({"sent_at": {"$gte": today}})
         email_quota = max(0, Config.MAX_EMAILS_PER_DAY - sent_today)

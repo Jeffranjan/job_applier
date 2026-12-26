@@ -46,7 +46,8 @@ def _job(title, location, url, department="", posted=None, remote=None, text="",
             "department": department or "", "posted_at": posted,
             "remote": remote if remote is not None or mode is None else mode == "remote",
             "locations": locs, "workplace": mode, "country": code if len(code) == 2 else None,
-            "min_experience": int(exp.group(1)) if exp else None, "salary": salary or ""}
+            "min_experience": int(exp.group(1)) if exp else None, "salary": salary or "",
+            "description": (text or "")[:6000]}
 
 
 def _country_code(name) -> str | None:
@@ -468,10 +469,15 @@ def relevant_jobs(jobs: list[dict], keywords: list[str], max_experience: float) 
     Your own keywords are never held against you: "Customer Success" is off-target for an engineer but kept for a
     customer-success profile, and "Lead" is senior unless your own titles say lead.
     """
+    from engine.ai.relevance_filter import matches_target_title, strict_titles_enabled
+
+    strict = strict_titles_enabled()
     own = {w for k in keywords for w in _words(k)}
     out = []
     for j in jobs:
         title = j["title"].lower()
+        if strict and not matches_target_title(title, j.get("description") or ""):
+            continue
         if any(not _words(m.group(0)) <= own for m in _OFF_TARGET.finditer(title)):
             continue
         if keywords and not any(re.search(r"\b" + re.escape(k) + r"\b", title) for k in keywords):

@@ -14,6 +14,7 @@ What X Radar hands to the tools you already use. Platform-neutral: works on save
 
 from __future__ import annotations
 
+from engine.ai.relevance_filter import matches_target_title, strict_titles_enabled
 from engine.applylinks.links import classify, host_of, normalize
 from engine.radar.score import BUCKET_NAMES
 
@@ -57,7 +58,12 @@ def email_candidates(posts: list[dict], people: dict[str, dict], min_bucket: str
     for post in sorted(posts, key=lambda p: -float((p.get("scores") or {}).get("priority") or 0)):
         if len(chosen) >= limit:
             break
-        if (post.get("analysis") or {}).get("hiring_class") != "confirmed_opening":
+        analysis = post.get("analysis") or {}
+        if analysis.get("hiring_class") != "confirmed_opening":
+            continue
+        title = (analysis.get("job") or {}).get("title") or ""
+        if strict_titles_enabled() and not matches_target_title(title, post.get("text") or ""):
+            skip("missing or off-target role title")
             continue
         if not bucket_at_least(post.get("bucket"), min_bucket):
             continue

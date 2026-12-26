@@ -1,10 +1,68 @@
 """Tests for LinkedIn profile-domain guardrail and higher-experience potential note."""
 
+import pytest
+
 from engine.ai.email_templates import ensure_experience_note, fallback_email_body, needs_experience_note
 from engine.ai.email_writer import _profile_prompt_context
 from engine.ai.relevance_filter import is_job_relevant
 from engine.core.config import Config
 from personal.linkedin import main as linkedin_main
+
+
+@pytest.fixture(autouse=True)
+def _profile_exclusions(monkeypatch):
+    monkeypatch.setattr(Config, "EXCLUDE_TITLE_KEYWORDS", ["director", "principal", "chief"])
+
+
+def test_strict_titles_require_a_web_role_even_for_saved_leads(monkeypatch):
+    from personal.naukri.main import is_job_relevant as naukri_match
+
+    monkeypatch.setattr(Config, "PROFILE_NAME", "default")
+    monkeypatch.setitem(Config._ENV, "STRICT_ROLE_TITLES", "true")
+    monkeypatch.setattr(Config, "YOUR_ROLE", "Full Stack Developer")
+    monkeypatch.setattr(Config, "TARGET_ROLE_KEYWORDS", ["full stack developer", "react developer"])
+    monkeypatch.setattr(Config, "EXCLUDE_TITLE_KEYWORDS", ["java", "react native"])
+    monkeypatch.setattr(Config, "KUBERNETES_MODE", False)
+    monkeypatch.setattr(Config, "MAX_TARGET_EXPERIENCE", 3)
+    assert is_job_relevant("Hiring a Full-Stack Developer with React")[0]
+    assert not is_job_relevant("Hiring Full Stack Developer (Java)")[0]
+    assert not is_job_relevant("Hiring React Developer and QA Engineer")[0]
+    assert not naukri_match({"title": "QA Engineer", "description": "Work with a React Developer"},
+                            Config.TARGET_ROLE_KEYWORDS, 3)
+
+
+@pytest.mark.parametrize(("description", "expected"), [
+    ("Build web applications with React and Node.js", True),
+    ("You will work as a full-stack engineer", True),
+    ("Role: Forward Deployed Engineer", True),
+    ("Build front-end interfaces and backend services", True),
+    ("React is a plus", True),
+    ("Node.js experience preferred", True),
+    ("Nice to have: TypeScript", True),
+    ("Next.js is a bonus", False),
+    ("React Native is a plus", False),
+    ("Build embedded software. React is a plus.", False),
+    ("Work with a React Developer. React is a plus.", True),
+    ("React", False),
+    ("Work with a React Developer", False),
+    ("Build Android applications with React Native", False),
+    ("We build web applications. This is a QA Engineer role.", False),
+])
+def test_generic_title_requires_evidence_for_this_job(monkeypatch, description, expected):
+    from engine.ai.relevance_filter import role_title_check
+    from engine.research.enrichers import relevant_jobs
+    from personal.naukri.main import is_job_relevant as naukri_match
+
+    monkeypatch.setattr(Config, "PROFILE_NAME", "default")
+    monkeypatch.setitem(Config._ENV, "STRICT_ROLE_TITLES", "true")
+    monkeypatch.setattr(Config, "YOUR_SKILLS", "React.js, Node.js, TypeScript")
+    monkeypatch.setattr(Config, "TARGET_ROLE_KEYWORDS", ["full stack engineer", "forward deployed engineer"])
+    monkeypatch.setattr(Config, "KUBERNETES_MODE", False)
+    job = {"title": "Software Engineer", "description": description}
+    assert role_title_check(job["title"], description=description)[0] is expected
+    assert is_job_relevant(f"Hiring Software Engineer. {description}")[0] is expected
+    assert naukri_match(job, Config.TARGET_ROLE_KEYWORDS, 3) is expected
+    assert bool(relevant_jobs([job], ["software engineer"], 3)) is expected
 
 
 def test_off_domain_role_title_rejected_even_with_skill_overlap(monkeypatch):

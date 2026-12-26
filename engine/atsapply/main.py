@@ -281,6 +281,7 @@ def link_jobs(mongo_db) -> list[dict]:
         if not d.get("job_id") or not job.get("title"):
             continue
         out.append({"title": job["title"], "location": job.get("location") or "", "url": job.get("url") or d["url"],
+                    "description": job.get("description") or "",
                     "board": d["ats"], "token": d.get("token") or "", "company": d.get("token") or "",
                     "posted_at": job.get("posted_at"), "source": "apply links", "link": d["url"]})
     return out
@@ -294,7 +295,8 @@ def naukri_jobs(mongo_db) -> list[dict]:
         {"status": "external_ats", "company_site_url": {"$regex": "^https?://"}}, {"_id": 0}).sort("applied_at", -1))
     ids = [d.get("job_id") for d in found if d.get("job_id")]
     scraped = {j.get("job_id"): j for j in mongo_db["naukri_scraped_jobs"].find(
-        {"job_id": {"$in": ids}}, {"_id": 0, "job_id": 1, "location": 1, "min_exp": 1, "posted_at": 1})}
+        {"job_id": {"$in": ids}}, {"_id": 0, "job_id": 1, "location": 1, "min_exp": 1, "posted_at": 1,
+                                  "description": 1})}
     out = []
     for d in found:
         info = scraped.get(d.get("job_id")) or {}
@@ -303,6 +305,7 @@ def naukri_jobs(mongo_db) -> list[dict]:
         out.append({"title": d.get("title") or "", "company": d.get("company") or "", "url": url,
                     "board": board_of({"url": url}), "token": gh.group(1) if gh else "",
                     "location": info.get("location") or "", "min_experience": info.get("min_exp"),
+                    "description": info.get("description") or "",
                     "posted_at": info.get("posted_at") or d.get("applied_at"), "source": "naukri",
                     "naukri_url": d.get("apply_url") or "", "job_id": d.get("job_id")})
     return out
@@ -339,7 +342,7 @@ def queue(jobs: list[dict], done: set[str], countries: list[str], unknown_ok: bo
         seen.add(key)
         # Naukri's titles are searched loosely: there the title must name your role family
         title = j.get("title") or ""
-        if not role_title_check(title, unknown_ok=j.get("source") != "naukri")[0] \
+        if not role_title_check(title, unknown_ok=j.get("source") != "naukri", description=j.get("description") or "")[0] \
                 or (title_words and not _has_word(title, title_words)) or (title_not and _has_word(title, title_not)):
             skipped["not your role"] += 1
             continue

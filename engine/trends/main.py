@@ -25,6 +25,20 @@ TAG = "[Tech Trends]"
 SNAPSHOT_TRENDS = 100
 
 
+def _search_scope() -> set[str]:
+    """Exact topic and hashtag aliases for this profile, independent of the report's ranking."""
+    terms = Config.profile_setting("TRENDS_SEARCH_TERMS", "").split(",")
+    return {analyse.hashtag(alias) for term in terms if term.strip()
+            for alias in (term, analyse.canon(term), analyse.canon(analyse.hashtag(term).lstrip("#")))}
+
+
+def _search_trends(trends: list[dict], scope: set[str]) -> list[dict]:
+    if not scope:
+        return trends
+    return [t for t in trends if analyse.hashtag(t["term"]) in scope
+            and (not t.get("hashtag") or t["hashtag"].lower() in scope)]
+
+
 def _store(cfg):
     from engine.trends.store import TrendStore
     return TrendStore(cfg.MONGO_URI, cfg.MONGO_DB)
@@ -76,8 +90,9 @@ def run_tech_trends(args) -> dict | None:
 
         trends = analyse.build_trends(items, days=cfg.DAYS)
         companies = analyse.companies_from([it for it in items if it.get("categories")])
-        kw, tags = analyse.search_terms(trends, cfg.X_TERMS, cfg.X_HASHTAGS) if cfg.FOR_X else ([], [])
-        li = analyse.linkedin_queries(trends, cfg.LINKEDIN_QUERIES) if cfg.FOR_LINKEDIN else []
+        searchable = _search_trends(trends, _search_scope())
+        kw, tags = analyse.search_terms(searchable, cfg.X_TERMS, cfg.X_HASHTAGS) if cfg.FOR_X else ([], [])
+        li = analyse.linkedin_queries(searchable, cfg.LINKEDIN_QUERIES) if cfg.FOR_LINKEDIN else []
         uses = {"x_keywords": kw, "x_hashtags": tags, "linkedin": li}
         secs = report.sections(trends, items, cfg.TOP, cfg.DAYS)
         report.show(trends, secs, companies, uses, cfg.DAYS, cfg.TOP)
@@ -142,7 +157,12 @@ def for_x() -> tuple[list[str], list[str]]:
         log.info(f"{TAG} ℹ️  No Tech Trends run in the last {cfg.MAX_AGE_DAYS} days, so X Radar searches only your "
                  f"own words. Run: {_run_hint()}")
         return [], []
-    return list(snap.get("x_keywords") or [])[:cfg.X_TERMS], list(snap.get("x_hashtags") or [])[:cfg.X_HASHTAGS]
+    scope = _search_scope()
+    if scope and snap.get("trends"):
+        return analyse.search_terms(_search_trends(snap["trends"], scope), cfg.X_TERMS, cfg.X_HASHTAGS)
+    words = [w for w in snap.get("x_keywords") or [] if not scope or analyse.hashtag(w) in scope]
+    tags = [t for t in snap.get("x_hashtags") or [] if not scope or t.lower() in scope]
+    return words[:cfg.X_TERMS], tags[:cfg.X_HASHTAGS]
 
 
 def for_linkedin() -> list[str]:
@@ -150,7 +170,14 @@ def for_linkedin() -> list[str]:
     if not cfg.FOR_LINKEDIN:
         return []
     snap = latest(cfg)
-    return list(snap.get("linkedin_queries") or [])[:cfg.LINKEDIN_QUERIES] if snap else []
+    if not snap:
+        return []
+    scope = _search_scope()
+    if scope and snap.get("trends"):
+        return analyse.linkedin_queries(_search_trends(snap["trends"], scope), cfg.LINKEDIN_QUERIES)
+    queries = [q for q in snap.get("linkedin_queries") or []
+               if not scope or q.lower().removeprefix("#hiring ") in scope]
+    return queries[:cfg.LINKEDIN_QUERIES]
 
 
 def for_company_intel() -> list[dict]:

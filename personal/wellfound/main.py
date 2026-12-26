@@ -146,7 +146,7 @@ def is_job_relevant(job: dict) -> tuple[bool, str]:
         **_role_rules(),
     )
     if ok:
-        ok_role, why_role = role_guardrail(job.get("title") or "")
+        ok_role, why_role = role_guardrail(job.get("title") or "", job.get("description") or "")
         if not ok_role:
             return False, why_role
         too_old = job_too_old(job)
@@ -188,14 +188,14 @@ def known_jobs(db, rescrape: bool = False) -> dict:
         return {}
 
 
-def role_guardrail(title: str) -> tuple[bool, str]:
+def role_guardrail(title: str, description: str = "") -> tuple[bool, str]:
     """
     The role guardrail (shared with LinkedIn): the title must be your role or a similar one: "Software Engineer,
     Frontend" or "AWS Sales Executive" isn't, for a DevOps profile. WF_ANY_TECH_JOB=yes means any tech title is yours:
     then only non-tech titles (sales, HR, hardware… as is_tech_title judges them) stay out.
     """
     from engine.ai.relevance_filter import role_title_check
-    ok, why = role_title_check(title, extra_titles=desired_title_keywords())
+    ok, why = role_title_check(title, extra_titles=desired_title_keywords(), description=description)
     if ok or not Config.ANY_TECH_JOB:
         return ok, why
     from personal.wellfound.role_filter import is_tech_title
@@ -209,7 +209,7 @@ def relevant_pending_emails(pending: list[dict]) -> list[dict]:
     skipped: list[tuple[str, str, str]] = []
     for rec in pending:
         title = (rec.get("job_title") or "").strip()
-        ok, why = role_guardrail(title) if title else (False, "no job title saved to check")
+        ok, why = role_guardrail(title, rec.get("post_text") or "") if title else (False, "no job title saved to check")
         if ok:
             kept.append(rec)
         else:

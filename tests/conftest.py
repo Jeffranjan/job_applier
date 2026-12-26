@@ -14,6 +14,12 @@ import pytest
 from engine.core.config import Config
 
 
+@pytest.fixture(autouse=True)
+def _isolate_strict_role_filter(monkeypatch):
+    """Tests choose their own role policy independently of the developer's default profile."""
+    monkeypatch.setitem(Config._ENV, "STRICT_ROLE_TITLES", "false")
+
+
 def _headed() -> bool:
     return os.environ.get("TEST_HEADED", "").strip().lower() in ("1", "true", "yes", "on")
 
